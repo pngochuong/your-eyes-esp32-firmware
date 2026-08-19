@@ -36,7 +36,7 @@
 // Ten mang phan biet chu hoa chu thuong va tinh ca dau cach. Mang mo (khong
 // mat khau) thi de mat khau la chuoi rong "".
 const char* WIFI_SSID     = "your-wifi-name";
-const char* WIFI_PASSWORD = "your-wifi-password";
+const char* WIFI_PASSWORD = "";
 // ===========================================================================
 
 void setup() {
