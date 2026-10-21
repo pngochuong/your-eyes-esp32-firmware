@@ -176,7 +176,8 @@ bool photoCapture() {
   photoRelease();
 
   // Live (OCR / chi duong) co the dang giu camera o do phan giai khac. Khoa
-  // lai va dat ve HD; live tu dat lai che do cua no o khung ke tiep.
+  // lai va dat ve che do anh luot (SVGA); live tu dat lai che do cua no o
+  // khung ke tiep.
   cameraLock();
   cameraUseDefault();
 

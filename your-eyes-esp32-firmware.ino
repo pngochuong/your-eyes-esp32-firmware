@@ -34,20 +34,19 @@
 //
 // Ten mang phan biet chu hoa chu thuong va tinh ca dau cach. Mang mo (khong
 // mat khau) thi de mat khau la chuoi rong "".
-const char* WIFI_SSID     = "Thanh_Cuong_FI";
-const char* WIFI_PASSWORD = "123456789";
+const char* WIFI_SSID     = "A0912b";
+const char* WIFI_PASSWORD = "homecamon";
 // ===========================================================================
 
 void setup() {
   Serial.begin(115200);
-  Serial.setDebugOutput(true);
+  // Tat log noi bo cua core (Wi-Fi, lwip, camera...): chung chi lam ngap console.
+  // Loi that van co dong Serial.print rieng cua tung khoi.
+  Serial.setDebugOutput(false);
 
   delay(1000);
 
-  Serial.println();
-  Serial.println("========================================");
-  Serial.println("YOUR EYES - CAMERA OCR + SCENE + AUDIO");
-  Serial.println("========================================");
+  Serial.println("\n=== YOUR EYES ===");
 
   // Khong co camera thi khong con gi de phuc vu: dung han o day, loop() se
   // ngu tiep va khong dung web server len.
@@ -73,9 +72,7 @@ void setup() {
   if (wifiOk) {
     startCameraServer();
 
-    Serial.println();
-    Serial.println("Camera Ready!");
-    Serial.print("Mo trinh duyet: http://");
+    Serial.print("Web: http://");
     Serial.println(WiFi.localIP());
   } else {
     Serial.println("Bo qua web server vi chua co mang");
@@ -86,8 +83,6 @@ void setup() {
   if (!startAudio()) {
     Serial.println("Audio KHONG khoi dong duoc — camera van chay binh thuong");
   }
-
-  cameraPrintSettings();
 }
 
 void loop() {

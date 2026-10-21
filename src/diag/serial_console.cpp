@@ -10,6 +10,8 @@
 #include "../net/wifi_manager.h"
 #include "../util/perf_probe.h"
 
+#include "soc/rtc_cntl_reg.h"
+
 // Lenh '=': nap token vao NVS. Doc phan con lai cua dong.
 //
 // 🔴 KHONG in token, ke ca mot phan — spec cam (FIRMWARE_ENDPOINTS muc 1, buoc
@@ -46,6 +48,21 @@ static void readToken() {
   memset(buf, 0, sizeof(buf));
 }
 
+// Lenh '!': khoi dong lai thang vao ROM download de nap firmware tu xa.
+//
+// 🔴 Nap qua cau RFC2217 (server -> ssh -> esp_rfc2217_server -> COMx) KHONG
+// reset vao download duoc: chuoi DTR/RTS di qua mang bi tre nen lech nhip
+// ("Wrong boot mode 0xa"), con bam BOOT+RST thi USB rot va cau giu cong chet
+// (ClearCommError). Reset MEM thi khoi USB-Serial/JTAG khong bi reset — cong
+// COM giu nguyen, esptool noi vao bang --before no-reset.
+static void rebootToDownload() {
+  Serial.println("Khoi dong lai vao che do nap (download) — nap bang --before no-reset");
+  Serial.flush();
+  delay(100);
+  REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+  esp_restart();
+}
+
 void consolePoll() {
   if (!Serial.available()) return;
 
@@ -53,6 +70,8 @@ void consolePoll() {
 
   if (c == '=') {
     readToken();
+  } else if (c == '!') {
+    rebootToDownload();
   } else if (c == 'm' || c == 'M') {
     diagSlotCompare();
   } else if (c == 't' || c == 'T') {

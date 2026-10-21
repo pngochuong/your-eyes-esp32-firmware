@@ -80,6 +80,12 @@ static volatile size_t         g_audFill  = 0;
 static volatile bool           g_audDone  = false;
 static bool                    g_streaming = false;   // chi task mang dung
 static size_t                  g_audSent   = 0;       // chi task mang dung
+// Chi de do: tieng ra khoi kinh tre bao lau so voi luc nha nut. Server doan y
+// som tren phan da toi, nen tieng toi tre/don cuc co the lam no cat som.
+static volatile unsigned long  g_audOpenAt = 0;
+static volatile unsigned long  g_audDoneAt = 0;
+static size_t                  g_audBacklogAtDone = 0;   // chi task mang dung
+static bool                    g_audDoneSeen      = false;
 // Anh dang cho gui = da xep - da xong. Moi bien mot nguoi ghi (task audio tang
 // g_imgQueued, task mang tang g_imgDone), nen khong can khoa.
 static volatile uint32_t       g_imgQueued = 0;
@@ -239,6 +245,7 @@ void sessionAudioOpen(const uint8_t *buf) {
   if (g_st != SS_READY) return;
   g_audFill = 0;
   g_audDone = false;
+  g_audOpenAt = millis();
   // Con tro dat SAU: task mang lay con tro tu hang, roi moi doc fill/done.
   g_aud = buf;
   OutMsg m = {};
@@ -250,7 +257,7 @@ void sessionAudioPush(size_t totalBytes, bool done) {
   // 🔴 So byte dat TRUOC co `done`, task mang doc theo thu tu nguoc lai — nen
   // no khong bao gio thay "xong" di kem mot con so cu va bo sot khoi cuoi.
   if (totalBytes > g_audFill) g_audFill = totalBytes;
-  if (done) g_audDone = true;
+  if (done) { g_audDoneAt = millis(); g_audDone = true; }
 }
 
 bool sessionTurnEnd(const char *turn, unsigned long tReleaseMs) {
@@ -588,6 +595,10 @@ static void connectOnce() {
 static bool pumpAudio() {
   size_t have = g_audFill;
   bool   fin  = g_audDone;      // doc SAU `have` — xem sessionAudioPush()
+  if (fin && !g_audDoneSeen) {
+    g_audDoneSeen = true;
+    g_audBacklogAtDone = have > g_audSent ? have - g_audSent : 0;
+  }
   if (have > g_audSent && (have - g_audSent >= AUDIO_CHUNK || fin)) {
     size_t n = have - g_audSent;
     // Mot khung WS <= 2.1 MB la du rong, nhung giu moi khung vua phai de
@@ -599,7 +610,9 @@ static bool pumpAudio() {
     return false;
   }
   if (fin && g_audSent >= g_audFill) {
-    Serial.printf("Day xong tieng %u B\n", (unsigned)g_audSent);
+    Serial.printf("Day xong tieng %u B — luc nha nut con ket %u B, byte cuoi ra %lu ms sau nha (tong %lu ms tu luc mo)\n",
+                  (unsigned)g_audSent, (unsigned)g_audBacklogAtDone,
+                  millis() - g_audDoneAt, millis() - g_audOpenAt);
     return true;
   }
   return false;
@@ -697,6 +710,7 @@ static void sessTask(void *) {
             g_imgDone = g_imgDone + 1;
           } else if (m.kind == OM_AUDIO) {
             g_audSent   = 0;
+            g_audDoneSeen = false;
             g_streaming = true;
           }
         }
@@ -744,9 +758,12 @@ static void sessTask(void *) {
 void sessionBegin(const SessionHandlers &h) {
   H = h;
   uint64_t mac = ESP.getEfuseMac();
-  snprintf(g_device, sizeof(g_device), "glasses-%02x%02x%02x%02x%02x%02x",
-           (uint8_t)(mac), (uint8_t)(mac >> 8), (uint8_t)(mac >> 16),
-           (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+  if (DEVICE_ID[0])
+    strncpy(g_device, DEVICE_ID, sizeof(g_device) - 1);
+  else
+    snprintf(g_device, sizeof(g_device), "glasses-%02x%02x%02x%02x%02x%02x",
+             (uint8_t)(mac), (uint8_t)(mac >> 8), (uint8_t)(mac >> 16),
+             (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
   if (!g_q) g_q = xQueueCreate(16, sizeof(OutMsg));
 
   // Lan mo DAU chay ngay tren task goi — xem ghi chu o header: bat tay TLS

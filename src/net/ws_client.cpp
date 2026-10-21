@@ -6,21 +6,39 @@
 #include <esp_random.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/sha1.h>
+#include <lwip/sockets.h>
+#include <lwip/tcpip.h>
+#include <lwip/priv/tcp_priv.h>
 
 #include "../../app_config.h"
 
 // Kieu client doi theo cong tac API_USE_TLS. Ca hai deu ke thua NetworkClient
 // nen moi cho khac trong file giu nguyen.
 #if API_USE_TLS
-static WiFiClientSecure g_c;
+// 🔴 Core 3.3.x dung MOT so cho ca chang TCP connect lan han "ghi khong tien":
+// start_ssl_client() chep setConnectionTimeout() vao socket_timeout, roi
+// send_ssl_data() bo cuoc khi qua socket_timeout ms khong day duoc ban ghi
+// nao. Dat connect 6 s (2026-10-21) la ngam ha han ghi xuong 6 s: duong len
+// cham 3–6 KB/s khung hoang vai giay la core tu dong socket — chinh la log
+// "ghi dung o 0/37795 byte sau 6–13 s" roi 1006. setTimeout() cua Stream la
+// bien KHAC, core khong doc. Lop con nay chi de sua lai so do sau connect.
+class WsTlsClient : public WiFiClientSecure {
+public:
+  void setWriteStallMs(unsigned long ms) {
+    if (sslclient) sslclient->socket_timeout = ms;
+  }
+};
+static WsTlsClient   g_c;
 #else
-static NetworkClient    g_c;
+static NetworkClient g_c;
 #endif
 
 // Tran cho MOT lan ghi/doc o muc socket, va tran cho duong len dung han. Mot
 // khung anh 60 KB tren hotspot 9 KB/s mat ~7 s — 20 s la du rong ma van biet
 // duoc khi duong chet that.
 static const unsigned long WS_IO_MS    = 20000;
+// Chi chang TCP connect (xem wsOpen()).
+static const unsigned long WS_CONNECT_MS = 6000;
 // Tu luc gui GET toi luc co dong 101.
 static const unsigned long WS_UPGRADE_MS = 10000;
 
@@ -34,17 +52,25 @@ bool wsIsOpen() { return g_open; }
 // Ghi
 // ============================================================================
 // Ghi het. client.write() co the ghi thieu khi bo dem day, nen phai lap.
+//
+// 🔴 Dua cho core tung mieng 4 KB. write() cua TLS chi tra ve khi da day HET
+// buffer hoac hong — dua ca anh 37 KB thi hong o giua cung bao "0/37795", va
+// log tuong phien chet tu truoc trong khi da qua duoc nua anh.
+static const size_t WRITE_SLICE = 4096;
+
 static bool writeAll(const uint8_t *p, size_t len) {
   size_t sent = 0;
-  unsigned long t0 = millis();
+  unsigned long t0 = millis(), tAll = t0;
   while (sent < len) {
-    size_t n = g_c.write(p + sent, len - sent);
+    size_t want = len - sent;
+    if (want > WRITE_SLICE) want = WRITE_SLICE;
+    size_t n = g_c.write(p + sent, want);
     if (n == 0) {
       if (!g_c.connected() || millis() - t0 > WS_IO_MS) {
         // Bao nhieu byte da qua duoc la con so tach hai ca: dung o 0 nghia la
         // phien chet tu truoc, dung o giua nghia la duong truyen doi y.
         Serial.printf("WS: ghi dung o %u/%u byte sau %lu ms (RSSI %d)\n",
-                      (unsigned)sent, (unsigned)len, millis() - t0, (int)WiFi.RSSI());
+                      (unsigned)sent, (unsigned)len, millis() - tAll, (int)WiFi.RSSI());
         return false;
       }
       vTaskDelay(5 / portTICK_PERIOD_MS);
@@ -124,6 +150,41 @@ void wsAbort() {
 }
 
 // ============================================================================
+// Bo dem gui TCP
+// ============================================================================
+// 🔴 lwip cua core dung san (sdkconfig 3.3.10): TCP_SND_BUF = 5744 B = 4 goi,
+// RTO khoi dau 3 s. Chi 4 goi tren duong thi mat MOT goi hiem khi du 3 dup-ACK
+// de truyen lai nhanh — phai cho RTO, roi nhan doi 6 s, 12 s. Do 2026-10-22:
+// cung anh SVGA 24 KB luc 381 ms, luc 2.5 s, luc 13.4 s; PC (cua so lon, SACK)
+// tren cung mang thi khong khung. Khong build lai duoc lib cua core, nen noi
+// rong snd_buf cua DUNG socket nay luc chay. Tran thuc te van la
+// TCP_SND_QUEUELEN = 16 pbuf (~20 KB) — so lon hon cung khong co tac dung.
+// Ton them toi da ~10 KB RAM noi, chi trong luc dang day va tra lai khi ACK.
+static const uint32_t WS_SND_BUF = 16384;
+
+static void growSendBuffer() {
+  struct sockaddr_storage a;
+  socklen_t al = sizeof(a);
+  if (lwip_getsockname(g_c.fd(), (struct sockaddr *)&a, &al) != 0) return;
+  uint16_t lport = ntohs(((struct sockaddr_in *)&a)->sin_port);
+
+  uint32_t before = 0, after = 0;
+  LOCK_TCPIP_CORE();
+  for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next) {
+    if (p->local_port != lport) continue;
+    // snd_buf la phan CON TRONG (tru dan khi ghi, cong lai khi ACK), nen cong
+    // them chenh lech la tang suc chua vinh vien cho socket nay.
+    before = p->snd_buf;
+    if (before < WS_SND_BUF) p->snd_buf = WS_SND_BUF;
+    after = p->snd_buf;
+    break;
+  }
+  UNLOCK_TCPIP_CORE();
+  if (after) Serial.printf("TCP: bo dem gui %u -> %u B\n", (unsigned)before, (unsigned)after);
+  else       Serial.println("TCP: khong tim thay pcb de noi bo dem gui");
+}
+
+// ============================================================================
 // Bat tay
 // ============================================================================
 // Doc mot dong HTTP, NHUONG THAT trong luc cho.
@@ -168,9 +229,13 @@ bool wsOpen(const char *host, uint16_t port, const char *path) {
   // duoc 124304 ms cho mot lan "timeout 15 giay". Don vi la GIAY.
   g_c.setHandshakeTimeout(NET_HANDSHAKE_S);
 #endif
-  // 🔴 Dat TRUOC connect. start_ssl_client() nap gia tri nay vao
-  // SO_SNDTIMEO/SO_RCVTIMEO ngay luc connect; dat sau la vo tac dung.
-  g_c.setConnectionTimeout(WS_IO_MS);
+  // Chang TCP connect: do tu PC (2026-10-21) cho thay SYN toi Cloudflare hoac
+  // xong < 3.5 s, hoac mat han (25 s van khong ve). Cho 20 s chi la dem nguoc
+  // vo ich — bo som roi thu lai (IP khac, SYN moi) thang hon. Bat tay TLS co
+  // dong ho rieng (NET_HANDSHAKE_S) nen khong bi cat theo.
+  // 🔴 Nhung so nay cung thanh han ghi — xem WsTlsClient. Tra lai WS_IO_MS
+  // ngay sau connect.
+  g_c.setConnectionTimeout(WS_CONNECT_MS);
   g_c.setTimeout(WS_IO_MS);
 
   unsigned long t = millis();
@@ -183,9 +248,15 @@ bool wsOpen(const char *host, uint16_t port, const char *path) {
     return false;
   }
   unsigned long tTls = millis() - t;
+  // SO_SNDTIMEO/SO_RCVTIMEO lay lai tu so nay o lan write()/read() ke tiep.
+  g_c.setConnectionTimeout(WS_IO_MS);
+#if API_USE_TLS
+  g_c.setWriteStallMs(WS_IO_MS);
+#endif
   // Ping, turn_end, played deu la khung vai chuc byte: Nagle giu chung lai
   // cho toi khi ACK ve la cong them ca trip vao dung luc nguoi dung dang cho.
   g_c.setNoDelay(true);
+  growSendBuffer();
 
   uint8_t raw[16];
   for (int i = 0; i < 16; i += 4) {
