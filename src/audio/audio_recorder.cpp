@@ -24,7 +24,24 @@ size_t recordWhileHeld(RecChunkFn onChunk) {
   // Muon tat amp khi thu thi phai dung chan SD_MODE cua MAX98357A, khong
   // phai dung I2S.
 
-  while (digitalRead(BTN) == BTN_ACTIVE && got < recMaxSamp * sizeof(int16_t)) {
+  // 🔴 "Da nha" = nut o muc cao LIEN TUC RELEASE_STABLE_MS, khong phai mot lan
+  // doc. Do tren board (2026-10-21): tin hieu nut dut thoang qua luc dang giu
+  // (tiep xuc long), vong thu thay mot lan muc cao la dung — ban thu chi con
+  // 35-150 ms trong khi nguoi dung van giu nut hon 1 s, server nghe duoc vai
+  // chu roi cat. waitRelease() trong audio_service da loc kieu nay tu truoc,
+  // chi vong thu la sot. Doan 100 ms cuoi van duoc thu nen cuoi cau khong cut.
+  const unsigned long RELEASE_STABLE_MS = 100;
+  unsigned long tHigh = 0;
+  const char *why = "nha nut";
+
+  for (;;) {
+    if (got >= recMaxSamp * sizeof(int16_t)) { why = "day bo dem"; break; }
+    if (digitalRead(BTN) == BTN_ACTIVE) {
+      tHigh = 0;
+    } else {
+      if (!tHigh) tHigh = millis();
+      if (millis() - tHigh >= RELEASE_STABLE_MS) break;
+    }
     size_t want = recMaxSamp * sizeof(int16_t) - got;
     if (want > CHUNK) want = CHUNK;
     esp_err_t e = i2s_channel_read(i2sRx, (uint8_t *)recBuf + got, want, &n,
@@ -32,6 +49,7 @@ size_t recordWhileHeld(RecChunkFn onChunk) {
     if (e == ESP_ERR_TIMEOUT) continue;
     if (e != ESP_OK) {
       Serial.printf("LOI read: %s\n", esp_err_to_name(e));
+      why = "loi doc mic";
       break;
     }
     // Giao mieng vua doc NGAY, truoc khi doc mieng tiep. Vong lap nay la
@@ -39,7 +57,7 @@ size_t recordWhileHeld(RecChunkFn onChunk) {
     if (onChunk && n) onChunk(got / sizeof(int16_t), n / sizeof(int16_t));
     got += n;
   }
-  Serial.printf("Thu %lu ms, %u byte\n", millis() - t0, (unsigned)got);
+  Serial.printf("Thu %lu ms, %u byte (dung vi: %s)\n", millis() - t0, (unsigned)got, why);
 
   // Canh bao khi so byte khong khop voi thoi gian giu nut — dau hieu mic bi
   // doi, xung nhip hong, hoac read() timeout. Dung de mot lan nua troi qua

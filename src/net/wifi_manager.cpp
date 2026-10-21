@@ -341,8 +341,8 @@ bool wifiConnect(unsigned long timeoutMs) {
 
   // In trong dau nhon de thay khoang trang thua o dau/cuoi — loi nay nhin
   // bang mat khong ra, ma driver thi coi la mot ten mang khac han.
-  Serial.printf("SSID    : [%s] (%u ky tu)\n", WIFI_SSID, (unsigned)strlen(WIFI_SSID));
-  Serial.printf("Mat khau: %u ky tu\n", (unsigned)strlen(WIFI_PASSWORD));
+  Serial.printf("WiFi: [%s] (%u ky tu), mat khau %u ky tu\n", WIFI_SSID,
+                (unsigned)strlen(WIFI_SSID), (unsigned)strlen(WIFI_PASSWORD));
 
   if (!beginAndWait(timeoutMs)) {
     Serial.println("Khong ket noi duoc WiFi");
@@ -353,12 +353,8 @@ bool wifiConnect(unsigned long timeoutMs) {
     return false;
   }
 
-  Serial.println("WiFi connected");
-  Serial.print("IP address: ");
-  Serial.println(WiFi.localIP());
-  Serial.print("WiFi RSSI: ");
-  Serial.print(WiFi.RSSI());
-  Serial.println(" dBm");
+  Serial.printf("WiFi OK: IP %s, RSSI %d dBm\n",
+                WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
 
   // --- Chon ho dia chi: IPv4 truoc, IPv6 chi khi IPv4 khong ra duoc
   // Chua bat IPv6 nen giao dien khong co dia chi v6 toan cuc, hostByName() vi

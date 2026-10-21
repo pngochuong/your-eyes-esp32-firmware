@@ -47,6 +47,14 @@
 #endif
 #define API_PATH    "/v2/session"
 
+// Ma kinh khai trong `hello.device`. Rong "" = tu sinh "glasses-<mac>".
+// Dat bang VISIONCARE_DEVICE_ID cua server ("glasses-123") thi kinh la DUNG
+// kinh ma web client demo, tai khoan chu kinh va nguoi than tren app server
+// dang gan — demo du luong khong phai dang ky them gi. Doi lai: mo client.html
+// cung luc thi hai ben thay phien nhau (dong 4000). Trang giam sat index.html
+// (/v2/observe) thi KHONG dung do.
+#define DEVICE_ID   "glasses-123"
+
 // Khai trong `hello.fw` (server chi ghi log). Tang khi doi giao thuc.
 #define FW_VERSION  "2.1.0"
 
