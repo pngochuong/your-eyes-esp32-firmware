@@ -178,18 +178,16 @@ static void hDown() {
 }
 
 static void hReply(const SessionReply &r) {
+  unsigned long receivedAt = millis();
   bool ours  = r.turn[0] == 't';            // id kinh tu sinh: "t%04x-%lu"
   s_skipping = ours && strcmp(r.turn, s_curTurn) != 0;
   if (s_skipping) {
     Serial.printf("<< reply %s cua luot cu — bo\n", r.turn);
     return;
   }
-  if (s_waiting && strcmp(r.turn, s_waitTurn) == 0) s_gotReply = true;
-  Serial.printf("<< reply %s: cue [", r.turn);
-  for (int i = 0; i < r.nCues; i++) Serial.printf("%s%s", i ? " " : "", r.cues[i]);
-  Serial.printf("], live=%s, audio=%s", r.live[0] ? r.live : "null", r.hasAudio ? "co" : "khong");
-  if (s_waiting && s_releaseAt) Serial.printf(" — %lu ms sau nha nut", millis() - s_releaseAt);
-  Serial.println();
+  bool waitingForTurn = s_waiting && strcmp(r.turn, s_waitTurn) == 0;
+  unsigned long releaseAt = waitingForTurn ? s_releaseAt : 0;
+  if (waitingForTurn) s_gotReply = true;
 
   if (!strcmp(r.live, "ocr"))      s_pendingLive = LIVE_OCR;
   else if (!strcmp(r.live, "nav")) s_pendingLive = LIVE_NAV;
@@ -199,7 +197,7 @@ static void hReply(const SessionReply &r) {
   e.type        = PQ_REPLY;
   e.hasAudio    = r.hasAudio;
   e.prerollMs   = r.prerollMs;
-  e.firstByteMs = millis();
+  e.firstByteMs = receivedAt;
   strncpy(e.turn, r.turn, sizeof(e.turn) - 1);
   pqPushEvent(e);
 
@@ -210,6 +208,15 @@ static void hReply(const SessionReply &r) {
     c.type = PQ_CUE;
     strncpy(c.cue, r.cues[i], sizeof(c.cue) - 1);
     pqPushEvent(c);
+  }
+
+  if (releaseAt) {
+    Serial.printf("<< reply %s: %d cue, live=%s, audio=%s — %lu ms sau nha nut\n",
+                  r.turn, r.nCues, r.live[0] ? r.live : "null", r.hasAudio ? "co" : "khong",
+                  receivedAt - releaseAt);
+  } else {
+    Serial.printf("<< reply %s: %d cue, live=%s, audio=%s\n",
+                  r.turn, r.nCues, r.live[0] ? r.live : "null", r.hasAudio ? "co" : "khong");
   }
 }
 
@@ -329,7 +336,7 @@ void startSession() {
 // ============================================================================
 // Mot luot hoi
 // ============================================================================
-static bool btnDown() { return digitalRead(BTN) == BTN_ACTIVE; }
+static bool btnDown() { return btnPressedRaw(); }
 
 // 🔴 "Con giu" tinh trong mot cua so ngan, khong phai mot lan doc: tin hieu nut
 // dut thoang qua duoc luc dang giu (do 2026-10-21), mot lan doc dung luc do
@@ -354,7 +361,7 @@ static bool stopPlayback() {
   return btnDown() || s_dropAll || (s_call == CALL_ACTIVE && !s_hangupSent);
 }
 
-static void waitRelease() {
+static unsigned long waitRelease() {
   // 🔴 Vong nay TUNG khong co gioi han. Khi chan nut chap xuong GND that thi no
   // cho vinh vien: thiet bi cam tit, khong log gi, nhin giong hong hoan toan.
   const unsigned long STUCK_MS = 15000;
@@ -381,6 +388,7 @@ static void waitRelease() {
     vTaskDelay(10 / portTICK_PERIOD_MS);
   }
   s_releasedAt = millis();
+  return tHigh ? tHigh : s_releasedAt;
 }
 
 static void newTurnId(char *out, size_t cap) {
@@ -463,19 +471,22 @@ static void runTurn(bool simulated, unsigned long holdMs) {
   encodeBegin();
   sessionAudioOpen(sendBuf);
   size_t pcmBytes = 0;
+  unsigned long releaseAt = 0;
   if (simulated)  pcmBytes = recordFixed(holdMs, onRecChunk);
-  else if (held)  pcmBytes = recordWhileHeld(onRecChunk);
+  else if (held)  pcmBytes = recordWhileHeld(onRecChunk, releaseAt);
   perfMark("thu am + nen + day");
 
-  if (!simulated) waitRelease();
+  if (simulated) releaseAt = millis();
+  else if (releaseAt) s_releasedAt = millis();  // Da loc nha nut trong vong thu.
+  else releaseAt = waitRelease();
   perfMark("cho nha nut");
 
   // 🔴 Cu bam ngan KHONG bi bo nhu truoc (MIN_MS). Voi server nay "bam khong
   // noi" la mot lenh that — dung nhac, dung chi duong (muc 5.5) — nen van phai
   // turn_end du khong co tieng nao.
+  s_releaseAt = releaseAt;
   encodeFinish(pcmBytes);
-  s_releaseAt = millis();
-  bool ended = sessionTurnEnd(turn, s_releaseAt);
+  bool ended = sessionTurnEnd(turn, releaseAt);
   perfMark("turn_end");
 
   dspStreamReport(pcmBytes / sizeof(int16_t));
@@ -652,11 +663,14 @@ static void audioTask(void *arg) {
 // ============================================================================
 bool startAudio() {
   pinMode(BTN, INPUT_PULLUP);
+#if BTN_ALT >= 0
+  pinMode(BTN_ALT, INPUT_PULLUP);
+#endif
 
   // Nut khong duoc phep dang bam luc khoi dong. Neu doc ra dang bam thi gan
   // nhu chac chan la chap day.
   delay(5);                     // cho dien tro keo len on dinh
-  if (digitalRead(BTN) == BTN_ACTIVE) {
+  if (btnPressedRaw()) {
     Serial.printf("CANH BAO: GPIO%d dang o muc thap NGAY LUC KHOI DONG.\n", BTN);
     Serial.println("Nut dang bi ket hoac day tin hieu cham GND. May se tu");
     Serial.println("kich hoat lien tuc cho toi khi sua day.");
@@ -688,6 +702,7 @@ bool startAudio() {
 
   Serial.printf("Audio san sang (toi da %u giay/luot).\n",
                 (unsigned)(recMaxSamp / SR));
-  Serial.printf("Giu nut GPIO%d de chup + thu. Go 'v' xem phien, 'r' xem bo nho.\n", BTN);
+  Serial.printf("Giu nut GPIO%d (hoac BOOT GPIO%d) de chup + thu. Go 'v' xem phien, 'r' xem bo nho, 'l' do muc mic.\n",
+                BTN, BTN_ALT);
   return true;
 }

@@ -11,10 +11,11 @@
 // ============================================================================
 // Doc tung mieng nho (~32 ms) de vong lap con kip thay nut da nha.
 // Tra ve so byte PCM thu duoc.
-size_t recordWhileHeld(RecChunkFn onChunk) {
+size_t recordWhileHeld(RecChunkFn onChunk, unsigned long &releaseMs) {
   const size_t CHUNK = 512 * sizeof(int16_t);
   size_t got = 0, n;
   unsigned long t0 = millis();
+  releaseMs = 0;
 
   // 🔴 KHONG tat kenh TX o day de "cat nhieu tu amp". Da thu va that bai:
   // full-duplex thi TX voi RX dung chung BCLK/WS, va xung nhip do PHIA TX
@@ -36,11 +37,14 @@ size_t recordWhileHeld(RecChunkFn onChunk) {
 
   for (;;) {
     if (got >= recMaxSamp * sizeof(int16_t)) { why = "day bo dem"; break; }
-    if (digitalRead(BTN) == BTN_ACTIVE) {
+    if (btnPressedRaw()) {
       tHigh = 0;
     } else {
       if (!tHigh) tHigh = millis();
-      if (millis() - tHigh >= RELEASE_STABLE_MS) break;
+      if (millis() - tHigh >= RELEASE_STABLE_MS) {
+        releaseMs = tHigh;
+        break;
+      }
     }
     size_t want = recMaxSamp * sizeof(int16_t) - got;
     if (want > CHUNK) want = CHUNK;

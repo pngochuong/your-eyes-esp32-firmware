@@ -50,7 +50,9 @@ void normalizeRecording(size_t bytes);
 //         doi hoi biet tuong lai. Lam mot chieu thi cat mat phu am dau.
 //   doi   khuech dai — dinh cua ca doan chua biet, nen dung dinh CHAY: he so
 //         chi giam, khong bao gio tang. Khong bao gio kep tieng, doi lai muc
-//         am troi xuong dan neu nguoi dung noi to dan.
+//         am troi xuong dan neu nguoi dung noi to dan. Chua gap mieng nao
+//         du to de la tieng noi (DSP_VOICE_RMS) thi giu he so 1: ban thu
+//         lang phai di len van lang, khong thi STT bia chu tu tieng xi.
 //
 // ADPCM tu no da la mot bo AGC (chi so buoc bam theo bien do tin hieu), nen
 // mat hai buoc tren khong lam hong ty so nen — chu yeu la mat mot chut loi cho

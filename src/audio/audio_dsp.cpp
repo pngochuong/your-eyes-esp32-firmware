@@ -177,6 +177,17 @@ static float   g_hpX = 0.0f, g_hpY = 0.0f;
 static int32_t g_runPeak = 0;      // dinh CUA CA DOAN DA THAY, chi tang
 static int     g_gain    = 1;      // suy ra tu g_runPeak, nen chi giam
 static size_t  g_seen    = 0;      // so mau da di qua, de bo qua doan mic on dinh
+static bool    g_voiced  = false;  // da gap mot mieng du to de la tieng noi chua
+
+// 🔴 Ban thu KHONG ai noi van tung duoc khuech dai x64 (do 2026-12-08, mic PDM
+// XIAO): dinh goc 80-97 chi la vai xung nhon (RMS nen ~2), sau x64 thanh dinh
+// ~5200 (~-16 dBFS) — server khong con tach duoc lang voi noi bang muc dBFS, va
+// STT bia ra chu ("Day") tu tieng xi. Gio chi khuech dai khi da co it nhat mot
+// mieng RMS >= nguong (~18 dB tren nen do duoc); truoc do giu he so 1, ban thu
+// lang di len van lang. Uoc tinh tieng noi cach mic 20 cm: RMS ~50-60, du xa
+// nguong. Neu tieng noi nho bi bo sot thi log in "co tieng: KHONG" du da noi
+// -> ha nguong nay.
+#define DSP_VOICE_RMS  16
 
 // 🔴 Bo qua 100 ms dau khi do dinh. INMP441 nha ra vai mau BAO HOA ngay sau khi
 // bat kenh I2S. Chung khong phai tin hieu, nhung dinh chay thi chi tang: mot
@@ -203,6 +214,7 @@ void dspStreamBegin() {
   g_runPeak = 0;
   g_gain    = 1;
   g_seen    = 0;
+  g_voiced  = false;
 }
 
 void dspStreamPrep(size_t from, size_t count) {
@@ -211,6 +223,8 @@ void dspStreamPrep(size_t from, size_t count) {
 
   // Luot 1: loc thong cao tai cho, va do dinh cua chinh mieng nay.
   int32_t blockPeak = 0;
+  int64_t sumSq = 0;
+  size_t  nSq   = 0;
   for (size_t i = from; i < from + count; i++) {
     float x = (float)recBuf[i];
     float y = A * (g_hpY + x - g_hpX);
@@ -219,10 +233,15 @@ void dspStreamPrep(size_t from, size_t count) {
     int16_t v = y > 32767.0f ? 32767 : (y < -32768.0f ? -32768 : (int16_t)y);
     recBuf[i] = v;
     int32_t a = v < 0 ? -(int32_t)v : (int32_t)v;
-    if (a > blockPeak && g_seen + (i - from) >= (size_t)DSP_SETTLE_SAMP)
-      blockPeak = a;
+    if (g_seen + (i - from) >= (size_t)DSP_SETTLE_SAMP) {
+      if (a > blockPeak) blockPeak = a;
+      sumSq += (int64_t)a * a;
+      nSq++;
+    }
   }
   g_seen += count;
+  if (!g_voiced && nSq && sumSq >= (int64_t)DSP_VOICE_RMS * DSP_VOICE_RMS * (int64_t)nSq)
+    g_voiced = true;
 
   // 🔴 Cap nhat dinh chay TRUOC khi khuech dai mieng nay, khong phai sau. Neu
   // cap nhat sau thi mot mieng to bat ngo se duoc nhan bang he so cu (tinh cho
@@ -233,7 +252,7 @@ void dspStreamPrep(size_t from, size_t count) {
     g_gain    = gainFor(g_runPeak);
   }
 
-  if (g_gain > 1) {
+  if (g_gain > 1 && g_voiced) {
     for (size_t i = from; i < from + count; i++) {
       int32_t v = (int32_t)recBuf[i] * g_gain;
       recBuf[i] = v > 32767 ? 32767 : (v < -32768 ? -32768 : (int16_t)v);
@@ -251,8 +270,9 @@ void dspStreamReport(size_t cnt) {
     int32_t a = recBuf[i] < 0 ? -(int32_t)recBuf[i] : (int32_t)recBuf[i];
     if (a > peakOut) peakOut = a;
   }
-  Serial.printf("Dinh truoc khuech dai = %d, he so = %d, dinh sau = %d\n",
-                (int)g_runPeak, g_gain, (int)peakOut);
+  Serial.printf("Dinh truoc khuech dai = %d, he so = %d, dinh sau = %d, co tieng: %s\n",
+                (int)g_runPeak, g_voiced ? g_gain : 1, (int)peakOut,
+                g_voiced ? "co" : "KHONG (giu x1)");
   if (rms > 0.5) {
     double snr = 20.0 * log10((double)peakOut / rms);
     Serial.printf("Nen nhieu sau loc %.1f, dinh/nen = %.1f dB\n", rms, snr);

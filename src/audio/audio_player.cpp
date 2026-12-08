@@ -63,6 +63,8 @@
 // So byte/giay cua ADPCM 16 kHz khoi 256: 256 * 16000 / 505.
 static const uint32_t ADPCM_BPS = (uint32_t)ADPCM_BLOCK_BYTES * SR / ADPCM_BLOCK_SAMPLES;
 
+static void markAudio();
+
 // ---------------------------------------------------------------- nan tieng
 static struct {
   float   hpX, hpY, hpA;
@@ -102,6 +104,7 @@ static bool writeOut(int16_t *p, size_t n, bool fadeIn, bool fadeOut) {
       Serial.println("LOI write ra loa");
       return false;
     }
+    if (w) markAudio();
     put += w;
   }
   return true;
@@ -212,7 +215,6 @@ static bool playClip(const char *id, PlayerStopFn stop) {
     size_t n   = adpcmDecodeBlock(c->data + off, blk, pcm, ADPCM_BLOCK_SAMPLES);
     if (n > left) n = left;           // cat phan dem cua khoi cuoi
     left -= n;
-    markAudio();
     emit(pcm, n);
   }
   endSegment();
@@ -299,10 +301,7 @@ bool playerPump(PlayerStopFn stop) {
       }
       size_t got = pqRead(blk, ADPCM_BLOCK_BYTES);
       size_t n   = adpcmDecodeBlock(blk, got, pcm, ADPCM_BLOCK_SAMPLES);
-      if (n) {
-        markAudio();
-        emit(pcm, n);
-      }
+      if (n) emit(pcm, n);
       tLast = millis();
       continue;
     }

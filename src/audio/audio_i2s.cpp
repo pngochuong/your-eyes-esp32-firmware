@@ -10,23 +10,20 @@ bool             i2sTxSlotBoth = true;
 
 uint32_t i2sCurRate = SR;
 
-// Doi tan so lay mau cua ca cum full-duplex. Vi tx/rx dung chung mot khoi
-// clock, phai tat CA HAI truoc khi reconfig — reconfig khi dang enable se loi.
+// Doi tan so lay mau cua LOA. Mic PDM o cong I2S0 rieng, luon chay o SR nen
+// khong phai dong vao — khac board cu (TX/RX chung khoi clock phai tat ca hai).
+// Kenh TX phai dang tat luc reconfig.
 bool i2sSetSampleRate(uint32_t hz) {
   if (hz == i2sCurRate) return true;
   i2s_channel_disable(i2sTx);
-  i2s_channel_disable(i2sRx);
 
   i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(hz);
   esp_err_t e1 = i2s_channel_reconfig_std_clock(i2sTx, &clk);
-  esp_err_t e2 = i2s_channel_reconfig_std_clock(i2sRx, &clk);
 
   i2s_channel_enable(i2sTx);
-  i2s_channel_enable(i2sRx);
 
-  if (e1 != ESP_OK || e2 != ESP_OK) {
-    Serial.printf("Doi sample rate that bai: %s / %s\n",
-                  esp_err_to_name(e1), esp_err_to_name(e2));
+  if (e1 != ESP_OK) {
+    Serial.printf("Doi sample rate that bai: %s\n", esp_err_to_name(e1));
     return false;
   }
   i2sCurRate = hz;
@@ -47,19 +44,30 @@ void i2sWriteSilence(int ms) {
 }
 
 bool i2sBegin() {
-  i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  cc.auto_clear = true;
+  // 🔴 HAI CONG RIENG: mic PDM chi co tren I2S0 cua ESP32-S3, nen loa phai o I2S1.
+  // Moi cong mot kenh, goi i2s_new_channel hai lan (mot TX, mot RX).
+  i2s_chan_config_t txc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+  txc.auto_clear = true;
 
   // Noi dem DMA rong hon mac dinh. Day la lop chong giat cuoi cung: bo dem
   // PSRAM ben tren lo nhip nghen cua mang, con cho nay lo nhung luc CPU ban
   // (TLS, camera) khong kip quay lai day du lieu. 8 x 480 khung = 240 ms.
-  cc.dma_desc_num  = 8;
-  cc.dma_frame_num = 480;
-  if (i2s_new_channel(&cc, &i2sTx, &i2sRx) != ESP_OK) {
+  txc.dma_desc_num  = 8;
+  txc.dma_frame_num = 480;
+
+  i2s_chan_config_t rxc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+
+  if (i2s_new_channel(&txc, &i2sTx, NULL) != ESP_OK ||
+      i2s_new_channel(&rxc, NULL, &i2sRx) != ESP_OK) {
     Serial.println("i2s_new_channel that bai");
     return false;
   }
 
+  // ---- Loa: MAX98357A, I2S chuan Philips, 16-bit.
+  // 🔴 Ghi CA HAI khe cung mot mau. MAX98357A chan SD_MODE tha noi = che do
+  // mac dinh, amp phat (TRAI + PHAI) / 2. Chi ghi khe trai thi khe phai toan 0,
+  // amp lay (L + 0)/2 = MOT NUA bien do — vua nho vua re (tin hieu thap 6 dB
+  // trong khi tieng nen cua amp khong doi). (L + L)/2 = L thi du bien do.
   i2s_std_config_t sc = {
     .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(SR),
     .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
@@ -69,34 +77,33 @@ bool i2sBegin() {
       .bclk = PIN_BCLK,
       .ws   = PIN_WS,
       .dout = PIN_DOUT,
-      .din  = PIN_DIN,
+      .din  = I2S_GPIO_UNUSED,
       .invert_flags = { false, false, false },
     },
   };
-  // 🔴 TX va RX phai dung slot_mask KHAC NHAU. Truoc day dung chung
-  // I2S_STD_SLOT_LEFT cho ca hai — dung cho mic, SAI cho loa, va mat dung 6 dB.
-  //
-  // RX (INMP441): chan L/R noi GND nen no phat o khe TRAI. Lay khe trai.
-  //
-  // TX (MAX98357A): chan SD_MODE tha noi/keo len = che do mac dinh, amp phat
-  // ra (TRAI + PHAI) / 2. Chi ghi khe trai thi khe phai toan so 0, amp lay
-  // trung binh ra (L + 0)/2 = MOT NUA bien do. Ghi ca hai khe cung mot mau
-  // thi (L + L)/2 = L, du bien do.
-  //
-  // Sau 6 dB do la ca hai trieu chung "nho" VA "re": tin hieu thap di mot
-  // nua trong khi tieng nen cua amp khong doi, nen ty le nen/tin hieu xau
-  // di dung 6 dB va tai nghe ra ngay.
-  i2s_std_config_t rxc = sc;
-  rxc.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
-
   i2sTxCfg = sc;
   i2sTxCfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
   i2sTxSlotBoth = true;
 
+  // ---- Mic: PDM tren board XIAO Sense, 16-bit mono. Tin hieu khe TRAI (chan
+  // SELECT cua mic noi GND tren board). Neu doc ra toan 0 thi thu doi sang
+  // I2S_PDM_SLOT_RIGHT.
+  i2s_pdm_rx_config_t pc = {
+    .clk_cfg  = I2S_PDM_RX_CLK_DEFAULT_CONFIG(SR),
+    .slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(
+                  I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+    .gpio_cfg = {
+      .clk = PIN_PDM_CLK,
+      .din = PIN_PDM_DATA,
+      .invert_flags = { false },
+    },
+  };
+  pc.slot_cfg.slot_mask = I2S_PDM_SLOT_LEFT;
+
   // KHONG dung ESP_ERROR_CHECK: no abort ca chip, keo sap luon web server.
   esp_err_t e;
   if ((e = i2s_channel_init_std_mode(i2sTx, &i2sTxCfg)) != ESP_OK ||
-      (e = i2s_channel_init_std_mode(i2sRx, &rxc))      != ESP_OK ||
+      (e = i2s_channel_init_pdm_rx_mode(i2sRx, &pc))    != ESP_OK ||
       (e = i2s_channel_enable(i2sTx))                   != ESP_OK ||
       (e = i2s_channel_enable(i2sRx))                   != ESP_OK) {
     Serial.printf("I2S init that bai: %s — bo qua audio, camera van chay\n",

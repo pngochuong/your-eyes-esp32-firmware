@@ -15,6 +15,13 @@
 // STA_DISCONNECTED cua driver, phai bat rieng moi thay.
 static volatile int g_lastReason = 0;
 
+// Wi-Fi dang dung: chi lay tu hai hang WIFI_SSID / WIFI_PASSWORD o file .ino
+// (khong con NVS, khong con cong cau hinh).
+#define WIFI_SSID_MAX  32
+#define WIFI_PASS_MAX  64
+static char s_ssid[WIFI_SSID_MAX + 1];
+static char s_pass[WIFI_PASS_MAX + 1];
+
 static void wifiOnDisconnect(WiFiEvent_t /*event*/, WiFiEventInfo_t info) {
   g_lastReason = info.wifi_sta_disconnected.reason;
 }
@@ -266,7 +273,7 @@ void wifiScanReport() {
   Serial.printf("Thay %d mang (chi 2.4 GHz moi hien ra day):\n", n);
   for (int i = 0; i < n; i++) {
     const String ssid = WiFi.SSID(i);
-    const bool match  = ssid.equals(WIFI_SSID);
+    const bool match  = ssid.equals(s_ssid);
     found |= match;
 
     Serial.printf("  %c [%s] %d dBm  kenh %d  %s\n",
@@ -283,11 +290,11 @@ void wifiScanReport() {
   Serial.println();
   if (found) {
     Serial.printf("Ten \"%s\" CO tren song => loi nam o mat khau hoac o AP,\n",
-                  WIFI_SSID);
+                  s_ssid);
     Serial.println("khong phai o ten mang hay bang tan.");
   } else {
     Serial.printf("Ten \"%s\" KHONG co trong danh sach tren. Nguyen nhan:\n",
-                  WIFI_SSID);
+                  s_ssid);
     Serial.println("  - hotspot dang o 5 GHz (Redmi mac dinh hay chon 5 GHz)");
     Serial.println("  - ten sai mot ky tu / thua khoang trang / khac chu hoa");
     Serial.println("  - AP an SSID, hoac vua tu tat vi khong ai ket noi");
@@ -299,7 +306,7 @@ void wifiScanReport() {
 // Goi begin() roi cho toi khi lien ket xong. Tach rieng vi phai chay HAI lan:
 // lan dau thu IPv4, lan sau noi lai de xin dia chi IPv6 (xem ben duoi).
 static bool beginAndWait(unsigned long timeoutMs) {
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(s_ssid, s_pass);
 
   Serial.print("Dang ket noi WiFi");
 
@@ -316,12 +323,29 @@ static bool beginAndWait(unsigned long timeoutMs) {
   return true;
 }
 
+void wifiBeginCurrent() {
+  if (!s_ssid[0]) return;
+  WiFi.begin(s_ssid, s_pass);
+}
+
 // =====================================================
 // Ket noi Wi-Fi. Tra ve true neu vao duoc mang.
 // =====================================================
 bool wifiConnect(unsigned long timeoutMs) {
+  // Ten mang bien dich san o file .ino la nguon duy nhat.
+  strlcpy(s_ssid, WIFI_SSID, sizeof(s_ssid));
+  strlcpy(s_pass, WIFI_PASSWORD, sizeof(s_pass));
+
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
+
+  // 🔴 Mac dinh core dung FAST_SCAN: bam AP DAU TIEN trung ten, khong phai AP
+  // manh nhat. Mang truong (UIT Public, do 2026-12-08) co nhieu AP cung ten:
+  // kinh bam AP xa RSSI -84 dBm, TCP 443 hong lien 8 lan roi tu khoi dong lai;
+  // noi lai ngau nhien vao AP gan thi -66 dBm va mo phien trong 2 s. Quet het
+  // kenh + chon theo song ton them ~1-2 s luc noi, doi lai khong bam nham AP.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
 
   g_lastReason = 0;
   WiFi.onEvent(wifiOnDisconnect, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
@@ -341,8 +365,8 @@ bool wifiConnect(unsigned long timeoutMs) {
 
   // In trong dau nhon de thay khoang trang thua o dau/cuoi — loi nay nhin
   // bang mat khong ra, ma driver thi coi la mot ten mang khac han.
-  Serial.printf("WiFi: [%s] (%u ky tu), mat khau %u ky tu\n", WIFI_SSID,
-                (unsigned)strlen(WIFI_SSID), (unsigned)strlen(WIFI_PASSWORD));
+  Serial.printf("WiFi: [%s] (%u ky tu), mat khau %u ky tu\n", s_ssid,
+                (unsigned)strlen(s_ssid), (unsigned)strlen(s_pass));
 
   if (!beginAndWait(timeoutMs)) {
     Serial.println("Khong ket noi duoc WiFi");

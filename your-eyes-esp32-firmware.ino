@@ -26,7 +26,8 @@
 #include "src/web/web_server.h"
 
 // ============================== SUA O DAY ==================================
-// Ten mang va mat khau Wi-Fi. Doi hai dong nay roi nap lai la xong.
+// Wi-Fi: NGUON DUY NHAT la hai dong duoi (khong con NVS, khong con cong cau
+// hinh AP). Doi mang thi sua day roi nap lai firmware.
 //
 // 🔴 ESP32-S3 chi bat duoc song 2.4 GHz. Mang 5 GHz se KHONG hien ra du go
 // dung ten — router hai bang tan dung chung mot ten van OK, nhung neu nha
@@ -34,8 +35,8 @@
 //
 // Ten mang phan biet chu hoa chu thuong va tinh ca dau cach. Mang mo (khong
 // mat khau) thi de mat khau la chuoi rong "".
-const char* WIFI_SSID     = "A0912b";
-const char* WIFI_PASSWORD = "homecamon";
+const char* WIFI_SSID     = "UIT Public";
+const char* WIFI_PASSWORD = "";
 // ===========================================================================
 
 void setup() {

@@ -2,6 +2,7 @@
 
 #include <WiFi.h>
 #include <esp_random.h>
+#include <esp_system.h>
 
 #include "device_token.h"
 #include "ws_client.h"
@@ -13,6 +14,7 @@
 // ============================================================================
 static const unsigned long PING_MS       = 25000;   // muc 1, buoc 5
 static const unsigned long HELLO_OK_MS   = 10000;   // server dong 4400 sau 10 s
+static const unsigned long LIVE_TURN_GAP_MS = 2000; // luot dang day: toi da 1 khung live / 2 s
 // Khong nhan duoc gi (ke ca pong) bay lau thi coi socket la chet. Ping 25 s
 // nen binh thuong luon co pong trong 25 s; 70 s la ba nhip ping truot.
 static const unsigned long DEAD_MS       = 70000;
@@ -64,11 +66,12 @@ static unsigned long g_tHello        = 0;
 static unsigned long g_lastTx        = 0;
 
 // ---- hang gui
-enum OutKind : uint8_t { OM_TEXT, OM_IMAGE, OM_AUDIO };
+enum OutKind : uint8_t { OM_TEXT, OM_IMAGE, OM_AUDIO, OM_TURN_END };
 struct OutMsg {
   OutKind        kind;
   const uint8_t *ptr;
   size_t         len;
+  unsigned long  releaseAt;
   char           text[200];
 };
 static QueueHandle_t g_q = nullptr;
@@ -262,10 +265,14 @@ void sessionAudioPush(size_t totalBytes, bool done) {
 
 bool sessionTurnEnd(const char *turn, unsigned long tReleaseMs) {
   if (g_st != SS_READY) return false;
-  char t[64], j[160];
+  char t[64];
   jEsc(t, sizeof(t), turn);
-  snprintf(j, sizeof(j), "{\"t\":\"turn_end\",\"turn\":\"%s\",\"t_release_ms\":%lu}", t, tReleaseMs);
-  return enqueueText(j);
+  OutMsg m = {};
+  m.kind = OM_TURN_END;
+  m.releaseAt = tReleaseMs;
+  snprintf(m.text, sizeof(m.text), "{\"t\":\"turn_end\",\"turn\":\"%s\",\"t_release_ms\":%lu}",
+           t, tReleaseMs);
+  return enqueue(m);
 }
 
 void sessionPlayed(const char *turn, unsigned long firstByteMs, unsigned long firstAudioMs) {
@@ -391,13 +398,24 @@ static void onText(const char *j) {
         r.nCues++;
       }
     }
+    // Chi de go loi (spec 7.2): server nghe gi, hieu gi. KHONG dung de dieu
+    // khien hanh vi. Static vi task "wssess" co stack nho.
+    static char stt[241], intent[24];
+    if (jStr(j, "stt", stt, sizeof(stt)) && stt[0])
+      Serial.printf("   server nghe: \"%s\" -> %s\n", stt,
+                    jStr(j, "intent", intent, sizeof(intent)) && intent[0] ? intent : "?");
+    for (int i = 0; i < r.nCues; i++)
+      Serial.printf("   cue %d     : %s\n", i, r.cues[i]);
     if (H.onReply) H.onReply(r);
     return;
   }
 
   if (!strcmp(t, "reply_end")) {
     char turn[48];
+    static char text[601];   // spec 7.2: cau server da doc, tran 600 byte
     jStr(j, "turn", turn, sizeof(turn));
+    if (jStr(j, "text", text, sizeof(text)) && text[0])
+      Serial.printf("   server noi : \"%s\"\n", text);
     if (H.onReplyEnd) H.onReplyEnd(turn);
     return;
   }
@@ -569,12 +587,19 @@ static void connectOnce() {
 
   // 🔴 Token chi nam trong khung nay, KHONG bao gio duoc in. Log ben duoi chi
   // in do dai.
-  char tok[2 * DEVICE_TOKEN_MAX + 1], j[400];
+  // uptime_ms / reset_reason / rssi: so chan doan tuy chon (spec 7.1), server
+  // chi ghi vao phien. reset_reason = esp_reset_reason_t (so nguyen): mo lai
+  // sau panic/brownout thi ben server thay ngay ma khong can cam Serial.
+  char tok[2 * DEVICE_TOKEN_MAX + 1], j[512];
   jEsc(tok, sizeof(tok), token);
+  int rssi = WiFi.RSSI();
+  if (rssi < -127 || rssi > 0) rssi = -127;
   snprintf(j, sizeof(j),
            "{\"t\":\"hello\",\"device\":\"%s\",\"token\":\"%s\",\"cue_version\":%d,"
-           "\"fw\":\"" FW_VERSION "\",\"accept\":\"ima_adpcm\"}",
-           g_device, tok, cueVersion());
+           "\"fw\":\"" FW_VERSION "\",\"accept\":\"ima_adpcm\","
+           "\"uptime_ms\":%lu,\"reset_reason\":%d,\"rssi\":%d}",
+           g_device, tok, cueVersion(),
+           (unsigned long)millis(), (int)esp_reset_reason(), rssi);
   size_t tokLen = strlen(token);
   memset(token, 0, sizeof(token));
   bool ok = sendText(j);
@@ -593,8 +618,8 @@ static void connectOnce() {
 
 // Day tieng da co len. Tra ve true khi luong tieng da xong han.
 static bool pumpAudio() {
+  bool   fin  = g_audDone;      // doc TRUOC `have` — xem sessionAudioPush()
   size_t have = g_audFill;
-  bool   fin  = g_audDone;      // doc SAU `have` — xem sessionAudioPush()
   if (fin && !g_audDoneSeen) {
     g_audDoneSeen = true;
     g_audBacklogAtDone = have > g_audSent ? have - g_audSent : 0;
@@ -607,9 +632,8 @@ static bool pumpAudio() {
     if (!wsSendTyped(0x03, g_aud + g_audSent, n)) return false;
     g_audSent += n;
     g_lastTx = millis();
-    return false;
   }
-  if (fin && g_audSent >= g_audFill) {
+  if (fin && g_audSent == have) {
     Serial.printf("Day xong tieng %u B — luc nha nut con ket %u B, byte cuoi ra %lu ms sau nha (tong %lu ms tu luc mo)\n",
                   (unsigned)g_audSent, (unsigned)g_audBacklogAtDone,
                   millis() - g_audDoneAt, millis() - g_audOpenAt);
@@ -693,13 +717,15 @@ static void sessTask(void *) {
     if (g_st == SS_READY) {
       // ---- ghi: dung thu tu trong hang. Dang day tieng thi chua lay khung sau
       // (turn_end phai di SAU khoi tieng cuoi).
-      if (g_streaming) {
-        if (pumpAudio()) g_streaming = false;
-      } else {
+      if (g_streaming && pumpAudio()) g_streaming = false;
+      if (!g_streaming && wsIsOpen()) {
         OutMsg m;
         if (xQueueReceive(g_q, &m, 0) == pdTRUE) {
           if (m.kind == OM_TEXT) {
             sendText(m.text);
+          } else if (m.kind == OM_TURN_END) {
+            if (sendText(m.text))
+              Serial.printf("WS: turn_end day sau nha %lu ms\n", g_lastTx - m.releaseAt);
           } else if (m.kind == OM_IMAGE) {
             unsigned long t = millis();
             if (wsSendTyped(0x01, m.ptr, m.len)) {
@@ -716,12 +742,24 @@ static void sessTask(void *) {
         }
       }
 
-      // ---- khung live: xen vao giua cac khung cua luot, khong doi luot xong
+      // ---- khung live: xen vao giua cac khung cua luot, khong doi luot xong.
+      // 🔴 Nhung KHONG duoc xen moi vong khi luot dang day. Do 2026-12-08 (nav
+      // QVGA 8 fps, UIT Public): moi vong mot khung JPEG nguyen ~6 KB sau mot
+      // mieng tieng ~1 KB -> live an het duong len, tieng cua luot bam-khong-noi
+      // ket 25 KB suot 21 s, reply toi muon bi bo la "luot cu" (lenh dung nav
+      // mat tac dung), luot sau phai doi 2.5 s moi duoc thu -> mat ca cau noi.
+      // Luot dang ban thi chi cho mot khung moi LIVE_TURN_GAP_MS: nav van con
+      // nhin (hazard co toi cung phai doi nha nut moi phat), luot di truoc.
+      bool turnBusy = g_streaming || uxQueueMessagesWaiting(g_q) > 0 ||
+                      g_imgQueued != g_imgDone;
+      static unsigned long lastLiveTx = 0;
       portENTER_CRITICAL(&g_liveMux);
-      bool haveLive = (g_liveSt == 1);
+      bool haveLive = (g_liveSt == 1) &&
+                      (!turnBusy || millis() - lastLiveTx >= LIVE_TURN_GAP_MS);
       if (haveLive) g_liveSt = 2;
       portEXIT_CRITICAL(&g_liveMux);
       if (haveLive) {
+        lastLiveTx = millis();
         if (wsSendTyped(0x04, g_livePtr, g_liveLen)) g_lastTx = millis();
         portENTER_CRITICAL(&g_liveMux);
         g_liveSt = 0;
