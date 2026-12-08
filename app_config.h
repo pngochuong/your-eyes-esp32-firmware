@@ -47,6 +47,14 @@
 #endif
 #define API_PATH    "/v2/session"
 
+// Ma kinh khai trong `hello.device`. Rong "" = tu sinh "glasses-<mac>".
+// Dat bang VISIONCARE_DEVICE_ID cua server ("glasses-123") thi kinh la DUNG
+// kinh ma web client demo, tai khoan chu kinh va nguoi than tren app server
+// dang gan — demo du luong khong phai dang ky them gi. Doi lai: mo client.html
+// cung luc thi hai ben thay phien nhau (dong 4000). Trang giam sat index.html
+// (/v2/observe) thi KHONG dung do.
+#define DEVICE_ID   "glasses-123"
+
 // Khai trong `hello.fw` (server chi ghi log). Tang khi doi giao thuc.
 #define FW_VERSION  "2.1.0"
 
@@ -59,7 +67,10 @@ static const int NET_HANDSHAKE_S = 15;
 // ------------------------------------------------------------------ Camera
 // Xung nhip cap cho camera (XCLK).
 //
-// Module dang dung: OV2640 ong kinh goc rong 120°, cap FPC 75mm.
+// Module dang dung: XIAO ESP32S3 Sense, OV2640 gan thang len board qua dau noi
+// B2B ngan (khong cap FPC dai) nen chay duoc 20 MHz nhu mac dinh cua Seeed.
+// 🔴 Neu quay lai module OV2640 120° + cap FPC 75mm thi phai ha ve 16 MHz — ly
+// do o doan duoi, do tren board GOOUUU cu.
 //
 // 🔴 Chieu dai cap la ly do con so nay khong con la 20 MHz. Cap 75mm dai gap
 // hon ba lan cap 21mm di kem board, ma bus camera la 8 duong du lieu song
@@ -78,15 +89,40 @@ static const int NET_HANDSHAKE_S = 15;
 // Danh doi: XCLK thap thi moi hang anh doc ra lau hon, nen cung mot muc phoi
 // sang se mat nhieu thoi gian thuc hon. Voi thiet bi doc chu khi dung yen thi
 // khong dang ke; anh sach quan trong hon vai khung hinh moi giay.
-#define CAM_XCLK_HZ  16000000
+#define CAM_XCLK_HZ  20000000
 
 // ----------------------------------------------------------- Chan I2S / nut
-#define PIN_BCLK    GPIO_NUM_41
-#define PIN_WS      GPIO_NUM_42
-#define PIN_DOUT    GPIO_NUM_21
-#define PIN_DIN     GPIO_NUM_47
+// XIAO ESP32S3 Sense (nhan tren board -> GPIO):
+//   D0=1  D1=2  D2=3  D3=4  D4=5  D5=6  D6=43(TX)  D7=44(RX)  D8=7  D9=8  D10=9
+// Camera an 10,11,12,13,14,15,16,17,18,38,39,40,47,48. Mic PDM an 41,42.
+// The SD an 7,8,9,21 (21 con la LED vang cua board, bat khi muc THAP).
+//
+// 🔴 Mic la PDM ON BOARD (MSM261D3526H1CPM): chi can 2 chan CLK/DATA, KHONG noi
+// them gi. Loa (MAX98357A) di I2S chuan o cong I2S1 rieng, nen khong con chuyen
+// "TX va RX chung mot khoi clock" nhu board cu.
+#define PIN_PDM_CLK   GPIO_NUM_42   // mic on board
+#define PIN_PDM_DATA  GPIO_NUM_41   // mic on board
+#define PIN_BCLK      GPIO_NUM_4    // D3 -> MAX98357A BCLK
+#define PIN_WS        GPIO_NUM_5    // D4 -> MAX98357A LRC
+#define PIN_DOUT      GPIO_NUM_6    // D5 -> MAX98357A DIN
+
+// Nut giu-de-noi: module MKE-M02, SIG noi D0 (GPIO1), active LOW, INPUT_PULLUP.
+// BTN_ALT = nut BOOT co san tren board (GPIO0, keo len san, an = LOW). Tam dung
+// de thu khi chua gan nut ngoai; dat -1 de tat. Giu BOOT luc cap nguon/reset thi
+// vao che do nap — chi anh huong luc khoi dong, chay roi thi dung binh thuong.
 #define BTN         1
+#define BTN_ALT     0
 #define BTN_ACTIVE  LOW
+
+// Nut dang bi an? Hop BTN va BTN_ALT. Moi cho doc nut deu qua day de hai nut
+// luon cung nghia.
+static inline bool btnPressedRaw() {
+  if (digitalRead(BTN) == BTN_ACTIVE) return true;
+#if BTN_ALT >= 0
+  if (digitalRead(BTN_ALT) == BTN_ACTIVE) return true;
+#endif
+  return false;
+}
 
 // ------------------------------------------------------------ Den chieu sang
 // Anh mo vi PHONG TOI, khong phai vi thiet lap sai. Trong toi, AEC chi co hai
@@ -98,9 +134,9 @@ static const int NET_HANDSHAKE_S = 15;
 // ~100R xuong GND, hoac dung chan den co san tren board) thi thoi gian phoi
 // tut xuong vai ms va gain ve gan 1X — het ca nhoe LAN nhieu, cung mot luc.
 //
-// Cac chan CON TRONG tren board nay (camera an 4-13,15-18; audio an 21,41,42,47;
-// nut an 1): 2, 3, 14, 19, 20, 38, 39, 40, 45, 46, 48.
-// Nhieu board ESP32-S3 co san LED o GPIO 48.
+// Chan CON TRONG tren XIAO Sense (da tru camera, mic, loa, nut): D1=GPIO2,
+// D2=GPIO3 (strap — tranh), D6=43 / D7=44 (UART0, console da o USB nen dung
+// duoc), D8..D10 = 7,8,9 (chung voi the SD — chi dung khi khong cam the).
 //
 // Dat -1 de tat hoan toan.
 #define FLASH_LED_PIN   -1

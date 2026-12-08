@@ -121,8 +121,6 @@ void cameraApplySettings(sensor_t *sensor) {
 // Bo cac frame dau de auto exposure va AWB on dinh
 // =====================================================
 void cameraWarmUp(uint8_t frameCount) {
-  Serial.println("Dang on dinh camera...");
-
   // Dem hai loai hong de phan biet "chua hoi tu" voi "cap co van de".
   uint8_t failed = 0;      // khong lay duoc frame
   uint8_t tiny   = 0;      // frame nho bat thuong = anh cut / hong du lieu
@@ -136,14 +134,16 @@ void cameraWarmUp(uint8_t frameCount) {
       bool suspicious = frameBuffer->len < 8000;
       if (suspicious) tiny++;
 
-      Serial.printf(
-        "Frame %u: %u x %u, %u byte%s\n",
-        static_cast<unsigned>(i + 1),
-        static_cast<unsigned>(frameBuffer->width),
-        static_cast<unsigned>(frameBuffer->height),
-        static_cast<unsigned>(frameBuffer->len),
-        suspicious ? "   <- NHO BAT THUONG" : ""
-      );
+      // Chi in khung dang ngo: khung binh thuong khong co gi de doc.
+      if (suspicious) {
+        Serial.printf(
+          "Frame %u: %u x %u, %u byte   <- NHO BAT THUONG\n",
+          static_cast<unsigned>(i + 1),
+          static_cast<unsigned>(frameBuffer->width),
+          static_cast<unsigned>(frameBuffer->height),
+          static_cast<unsigned>(frameBuffer->len)
+        );
+      }
 
       esp_camera_fb_return(frameBuffer);
     } else {

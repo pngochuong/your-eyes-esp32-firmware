@@ -130,6 +130,55 @@ void diagSlotCompare() {
 }
 
 // ============================================================================
+// 'k' — giu tin hieu I2S lien tuc de DO bang dong ho / oscilloscope
+// ============================================================================
+// Khac 't': khong co do meo, khong ngat quang, khong fade — sin 440 Hz phat
+// LIEN TUC voi pha noi lien de co thoi gian dua dau do vao chan amp. Dung khi
+// 't' im lang va can biet loi o phia ESP32 (khong ra xung) hay phia amp (co xung
+// ma khong ra tieng).
+//   BCLK (D3) / LRC (D4) khi dang chay: dong ho DC doc ~1.6 V (xung 50% duty)
+//     -> doc 0 V hoac 3.3 V co dinh = ESP32 khong ra xung HOAC day dut/sai chan
+//   DIN (D5): doc dao dong, thuong 0.5-2.5 V tuy mau
+//   VIN amp ~5 V, SD ~ >1.4 V hoac de ho
+// Dung khi co ky tu bat ky tren Serial, hoac het `sec` giay.
+void diagAmpHold(int sec) {
+  Serial.println("\n===== GIU TIN HIEU I2S LIEN TUC (de do dong ho) =====");
+  Serial.printf("Phat sin 440 Hz bien do 70%% trong %d giay. Gui ky tu bat ky de dung.\n", sec);
+  Serial.printf("Chan: BCLK=GPIO%d (D3)  LRC=GPIO%d (D4)  DIN=GPIO%d (D5)\n",
+                (int)PIN_BCLK, (int)PIN_WS, (int)PIN_DOUT);
+  Serial.println("Do bang dong ho (DC) so voi GND:");
+  Serial.println("  BCLK, LRC ~1.6 V  = ESP32 dang ra xung dung");
+  Serial.println("  0 V hoac 3.3 V co dinh = khong ra xung / day dut / sai chan");
+  Serial.println("  VIN cua amp ~5 V, SD >1.4 V hoac de ho");
+
+  static int16_t blk[320];                  // 20 ms moi khoi, noi pha lien tuc
+  const float step = 2.0f * (float)PI * 440.0f / (float)SR;
+  float phase = 0.0f;
+  unsigned long t0 = millis();
+
+  i2sWriteSilence(400);                     // moi day DMA truoc, tranh re luc vao
+  while (millis() - t0 < (unsigned long)sec * 1000UL) {
+    if (Serial.available()) { while (Serial.available()) Serial.read(); break; }
+    for (size_t i = 0; i < sizeof(blk) / sizeof(blk[0]); i++) {
+      blk[i] = (int16_t)(sinf(phase) * 0.7f * 32000.0f);
+      phase += step;
+      if (phase > 2.0f * (float)PI) phase -= 2.0f * (float)PI;
+    }
+    size_t put = 0, w;
+    while (put < sizeof(blk)) {
+      if (i2s_channel_write(i2sTx, (uint8_t *)blk + put, sizeof(blk) - put, &w,
+                            1000 / portTICK_PERIOD_MS) != ESP_OK) {
+        Serial.println("I2S ghi loi — dung");
+        return;
+      }
+      put += w;
+    }
+  }
+  i2sWriteSilence(300);
+  Serial.println("Xong.");
+}
+
+// ============================================================================
 // 't' — thu loa bang song sin
 // ============================================================================
 void diagSpeakerTone() {
@@ -178,6 +227,63 @@ void diagSpeakerTone() {
     Serial.println("Khong bat lai duoc mic");
 
   Serial.println("Xong. Bao lai: re tu muc nao?");
+}
+
+// ============================================================================
+// 'l' — do muc mic
+// ============================================================================
+void diagMicLevel() {
+  Serial.println("\n===== DO MUC MIC (6 giay) =====");
+  Serial.println("Im lang 1.5 s dau, sau do noi / vo tay.");
+  Serial.println("  dc = muc DC trung binh, rms = tieng (da bo DC), dinh = mau lon nhat");
+
+  int16_t blk[1000];                       // 62.5 ms moi khoi
+  double  quiet = -1.0;
+  int32_t allPeak = 0;
+  long    zeroRun = 0;
+
+  for (int step = 0; step < 24; step++) {  // 24 x 250 ms
+    double sum = 0, sumSq = 0;
+    int32_t peak = 0;
+    size_t  cnt = 0;
+
+    for (int k = 0; k < 4; k++) {
+      size_t got = recordBlock(blk, 1000);
+      for (size_t i = 0; i < got; i++) {
+        sum += blk[i];
+        int32_t a = blk[i] < 0 ? -(int32_t)blk[i] : (int32_t)blk[i];
+        if (a > peak) peak = a;
+        sumSq += (double)blk[i] * (double)blk[i];
+      }
+      cnt += got;
+    }
+    if (cnt < 1000) {
+      Serial.println("  KHONG DOC DUOC MIC (timeout) — kiem tra chan PDM CLK/DATA");
+      return;
+    }
+    double dc  = sum / (double)cnt;
+    double var = sumSq / (double)cnt - dc * dc;
+    double rms = var > 0 ? sqrt(var) : 0;
+    if (peak == 0) zeroRun++; else zeroRun = 0;
+    if (step < 6 && (quiet < 0 || rms < quiet)) quiet = rms;
+    if (peak > allPeak) allPeak = peak;
+
+    int bar = (int)(rms / 60.0);           // 60 don vi / dau '#'
+    if (bar > 50) bar = 50;
+    char line[64];
+    for (int i = 0; i < bar; i++) line[i] = '#';
+    line[bar] = 0;
+    Serial.printf("  %2d dc=%6.0f rms=%6.1f dinh=%5ld |%s\n",
+                  step, dc, rms, (long)peak, line);
+  }
+
+  Serial.printf("Nen im lang ~%.1f, dinh lon nhat %ld.\n", quiet, (long)allPeak);
+  if (allPeak == 0)
+    Serial.println("=> TOAN SO 0: mic khong ra du lieu. Thu doi slot_mask sang I2S_PDM_SLOT_RIGHT.");
+  else if (allPeak < 300)
+    Serial.println("=> Rat nho: mic song nhung can khuech dai (dsp tu nhan toi 64x).");
+  else
+    Serial.println("=> Mic hoat dong, co tin hieu.");
 }
 
 // ============================================================================
