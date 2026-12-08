@@ -20,7 +20,9 @@ typedef void (*RecChunkFn)(size_t from, size_t count);
 
 // Thu cho toi khi nha nut hoac cham tran. Tra ve so byte PCM thu duoc.
 // `onChunk` co the la nullptr khi nguoi goi muon nhan tron ban thu.
-size_t recordWhileHeld(RecChunkFn onChunk);
+// releaseMs = luc nut bat dau nha, sau khi da xac nhan on dinh. Bang 0 neu
+// dung thu som (day bo dem hoac loi mic).
+size_t recordWhileHeld(RecChunkFn onChunk, unsigned long &releaseMs);
 
 // Thu dung mot khoang thoi gian dinh truoc, khong ngo toi nut. Tra ve so byte
 // PCM thu duoc.

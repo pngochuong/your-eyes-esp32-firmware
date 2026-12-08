@@ -2,16 +2,18 @@
 #define AUDIO_I2S_H
 
 // ============================================================================
-// Duong I2S full-duplex: mic INMP441 (RX) + amp MAX98357A (TX)
+// Duong am thanh: mic PDM on board XIAO Sense (RX, I2S0) + amp MAX98357A (TX, I2S1)
 // ============================================================================
 // Chi lo phan cung: mo kenh, doi tan so, bom im lang. Khong biet gi ve noi
 // dung dang thu hay dang phat.
 //
-// 🔴 TX va RX dung CHUNG mot khoi clock. Tat mot ben la tat luon dong ho cua
-// ben kia — day la ly do khong the "tat loa khi thu" bang cach disable TX.
+// Hai cong I2S doc lap nen tat/bat mot ben khong dong vao ben kia (board cu,
+// mic INMP441 chung clock voi amp, thi khong). Van GIU quy tac "khong thu khi
+// dang phat" o tang tren: mic nam sat loa nen thu luon tieng bip.
 // ============================================================================
 #include <Arduino.h>
 #include <driver/i2s_std.h>
+#include <driver/i2s_pdm.h>
 
 extern i2s_chan_handle_t i2sTx;
 extern i2s_chan_handle_t i2sRx;
@@ -28,7 +30,7 @@ extern uint32_t i2sCurRate;
 // Mo hai kenh o SR va bat len. Tra ve false neu phan cung khong nhan.
 bool i2sBegin();
 
-// Doi tan so lay mau cua ca cum full-duplex.
+// Doi tan so lay mau cua LOA (mic luon o SR).
 bool i2sSetSampleRate(uint32_t hz);
 
 // Bom `ms` mili giay im lang vao DMA. Dung sau khi phat de mang loa dung

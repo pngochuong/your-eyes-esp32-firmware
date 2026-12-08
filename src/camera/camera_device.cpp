@@ -28,15 +28,20 @@
 //
 //   framesize      byte anh    @ 9 KB/s (hotspot 4G)   @ FTTH
 //   UXGA 1600x1200  ~127 000        14.1 s             ~0.3 s
-//   HD   1280x720    ~67 000         7.4 s             ~0.2 s   <- dang dung
-//   SVGA  800x600    ~30 000         3.3 s             ~0.1 s
+//   HD   1280x720    ~67 000         7.4 s             ~0.2 s
+//   SVGA  800x600    ~30 000         3.3 s             ~0.1 s   <- dang dung
 //   VGA   640x480    ~15 000         1.7 s             ~0.1 s
 //
 // Tren duong nhanh thi con so nao cung khong dang ke — cu de HD cho OCR de
 // doc. Chi ha xuong SVGA/VGA khi buoc phai chay tren duong vai KB/s, va biet
 // ro la doi lai chu nho se khong doc duoc nua.
-static framesize_t camFrameSize  = FRAMESIZE_HD;    // 1280 x 720
-static int         camJpegQuality = 18;
+//
+// 2026-10-21: ha anh luot xuong SVGA de tang toc. Server thu moi anh luot ve
+// canh dai 896 cho Gemma (tru doc chu/doc tien), HD chi con 896x504 = 452 nghin
+// diem; SVGA 800x600 = 480 nghin diem va la ca khung 4:3. Chu nho thi live OCR
+// cua server tu xin `capture uxga` (camAllocSize van UXGA).
+static framesize_t camFrameSize  = FRAMESIZE_SVGA;  // 800 x 600
+static int         camJpegQuality = 12;
 
 // Co frame buffer cap phat luc init. Lon hon camFrameSize de lenh `capture`
 // cua live OCR lay duoc UXGA ma khong phai init lai camera.
@@ -50,8 +55,8 @@ static int         camJpegQuality = 18;
 static framesize_t camAllocSize = FRAMESIZE_UXGA;
 
 // Che do dang nap vao cam bien, de cameraSetMode() bo qua khi khong doi.
-static framesize_t camCurSize    = FRAMESIZE_HD;
-static int         camCurQuality = 18;
+static framesize_t camCurSize    = FRAMESIZE_SVGA;
+static int         camCurQuality = 12;
 
 static SemaphoreHandle_t camMutex = nullptr;
 
@@ -156,38 +161,18 @@ static void buildCameraConfig(camera_config_t &config) {
 // In thong tin camera
 // =====================================================
 static void printCameraInfo(sensor_t *sensor) {
-  Serial.println();
-  Serial.println("========== CAMERA INFO ==========");
-
-  if (sensor != nullptr) {
-    Serial.printf("Sensor PID      : 0x%04X\n", sensor->id.PID);
-    Serial.printf("Sensor VER      : 0x%02X\n", sensor->id.VER);
-    Serial.printf("XCLK            : %d Hz\n", sensor->xclk_freq_hz);
-  }
-
-  Serial.printf("PSRAM detected  : %s\n", psramFound() ? "YES" : "NO");
-  // Ep kieu vi cac ham nay tra uint32_t (long unsigned int); %u mong doi
-  // unsigned int. Tren ESP32 hai kieu cung 32-bit nen chay van dung, nhung
-  // de nguyen thi build luon co canh bao.
-  Serial.printf("PSRAM size      : %u byte\n", (unsigned)ESP.getPsramSize());
-  Serial.printf("Free PSRAM      : %u byte\n", (unsigned)ESP.getFreePsram());
-  Serial.printf("Free heap       : %u byte\n", (unsigned)ESP.getFreeHeap());
-
-  Serial.println("Lens            : 120 do, cap FPC 75mm");
-  Serial.printf("Resolution      : %s\n", cameraFrameSizeName(camFrameSize));
-  Serial.printf("JPEG quality    : %d\n", camJpegQuality);
-  Serial.printf("Grab mode       : %s\n",
-                psramFound() ? "LATEST" : "WHEN_EMPTY");
-  Serial.println("=================================");
-  Serial.println();
+  // Mot dong du de biet cam bien nao, XCLK bao nhieu, anh co PSRAM khong.
+  // Bo nho con lai co lenh 'r' (perf_probe) nen khong in lai o day.
+  Serial.printf("Camera: PID 0x%04X, XCLK %d Hz, %s, q%d\n",
+                sensor ? sensor->id.PID : 0, sensor ? sensor->xclk_freq_hz : 0,
+                cameraFrameSizeName(camFrameSize), camJpegQuality);
 }
 
 // =====================================================
 // Bat camera len
 // =====================================================
 bool cameraStart() {
-  Serial.println(psramFound() ? "Da phat hien PSRAM"
-                              : "CANH BAO: Khong phat hien PSRAM - ha xuong SVGA");
+  if (!psramFound()) Serial.println("CANH BAO: Khong phat hien PSRAM - ha xuong SVGA");
 
   camera_config_t config;
   buildCameraConfig(config);
@@ -200,8 +185,6 @@ bool cameraStart() {
   // ---------------------------------------------------
   // Khoi tao camera
   // ---------------------------------------------------
-  Serial.println("Dang khoi tao camera...");
-
   esp_err_t cameraError = esp_camera_init(&config);
 
   if (cameraError != ESP_OK) {
@@ -219,7 +202,6 @@ bool cameraStart() {
     return false;
   }
 
-  Serial.println("Camera init thanh cong");
   cameraReady = true;
   if (!camMutex) camMutex = xSemaphoreCreateRecursiveMutex();
   camCurSize    = camFrameSize;

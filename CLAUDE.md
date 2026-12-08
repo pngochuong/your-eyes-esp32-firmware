@@ -1,5 +1,7 @@
 # VisionCare — Project Context
 
+⚠️ **Board hiện tại: Seeed XIAO ESP32S3 Sense (đổi 2026-11-23, trước là GOOUUU N16R8 CAM).** Mic là PDM on-board, loa chạy I2S1 riêng, camera chân khác — xem §2. Mô tả bên dưới về GOOUUU/INMP441 là lịch sử, bảng chân mới ở mục "Pin map".
+
 Thiết bị hỗ trợ người khiếm thị chạy trên ESP32-S3: **cắm điện là tự nối Wi-Fi + mở phiên WebSocket `wss://api.visioncare-host.uk/v2/session`, giữ suốt → giữ nút → chụp ảnh + thu giọng nói, đẩy dần lên socket → phát câu trả lời, cue, cảnh báo vật cản ra loa; live OCR/chỉ đường theo lệnh server**. Kèm một web server phụ để xem hình trực tiếp và chỉnh cảm biến.
 
 Hợp đồng với server: [FIRMWARE_ENDPOINTS.md](FIRMWARE_ENDPOINTS.md) (nguồn sự thật). Đường `POST /process` cũ **đã gỡ khỏi firmware** (2026-10-20).
@@ -43,36 +45,37 @@ Các khối con (`camera_capture`, `camera_live`, `audio_recorder`, `audio_dsp`,
 
 | # | Linh kiện | Vai trò | Nguồn | GPIO / kết nối | Trạng thái |
 |---|---|---|---|---|---|
-| 1 | **Kit ESP32-S3 WROOM N16R8 CAM** (GOOUUU, pinout = ESP32S3_EYE) | MCU trung tâm, Wi-Fi | 5 V qua USB-C, regulator ra 3.3 V | xem pin map bên dưới | ✅ trong firmware |
-| 2 | **MAX98357A** I2S Class-D amp | Phát câu trả lời ra loa | VIN 5 V (khuyến nghị) | BCLK=41, LRC/WS=42, DIN=21; SD/MODE thả nổi | ✅ |
-| 3 | **INMP441** I2S MEMS mic | Thu giọng nói | **3.3 V — tuyệt đối không 5 V** | BCLK=41, WS=42, SD=47; L/R→GND (khe TRÁI) | ✅ |
+| 1 | **Seeed XIAO ESP32S3 Sense** (ESP32-S3R8, 8 MB flash, 8 MB OPI PSRAM) | MCU, Wi-Fi, camera, mic | 5 V qua USB-C | xem pin map bên dưới | ✅ trong firmware (từ 2026-11-23) |
+| 2 | **MAX98357A** I2S Class-D amp | Phát câu trả lời ra loa | VIN 5 V (khuyến nghị) | BCLK=D3/GPIO4, LRC=D4/GPIO5, DIN=D5/GPIO6 (I2S1); SD/MODE thả nổi | ⏳ chưa cắm (code đã sẵn) |
+| 3 | **Mic PDM on-board** (MSM261D3526H1CPM, trên expansion Sense) | Thu giọng nói | từ board | CLK=GPIO42, DATA=GPIO41, I2S0 PDM RX — **không đấu dây** | ✅ đo 2026-11-23: có tín hiệu |
 | 4 | **Loa mini 3 W 8 Ω** | Ngõ ra tiếng | từ SPK± của MAX98357A | không nối GPIO | ✅ |
-| 5 | **Camera OV2640 góc rộng 120° + cáp FPC 75 mm** | Ảnh cho OCR + mô tả cảnh + stream web | qua đế camera trên board | đã nối sẵn PCB, khai báo ở `camera_pins.h` | ✅ |
-| 6 | **MKE-M02 Button Module** | Nút giữ-để-nói | tín hiệu TTL 3.3/5 V | SIG=GPIO1, `INPUT_PULLUP`, active LOW | ✅ |
+| 5 | **Camera trên XIAO Sense: OV2640** (boot in `PID 0x0026`, xác nhận 2026-12-08; lần đo 2026-11-23 ra PID 0x3660 = OV3660 là module khác đã thay) | Ảnh cho OCR + mô tả cảnh + stream web | qua đầu nối B2B | `CAMERA_MODEL_XIAO_ESP32S3` trong `camera_pins.h`; XCLK 20 MHz | ✅ chụp 800x600 OK |
+| 6 | **MKE-M02 Button Module** | Nút giữ-để-nói | 3V3 | SIG=D0/GPIO1, `INPUT_PULLUP`, active LOW. Tạm dùng nút BOOT (GPIO0, `BTN_ALT`) khi chưa cắm | ⏳ chưa cắm |
 | 7 | Breadboard 400 point | Prototype | — | — | chưa test |
 | 8 | Jumper wire | Đấu nối | — | — | chưa test |
 
 Nguồn: [BangTomTat.csv](BangTomTat.csv) (bảng đầy đủ: dòng tiêu thụ, kích thước, độ tin cậy từng số liệu).
 
-### Pin map (chốt trong [app_config.h](app_config.h))
+### Pin map (chốt trong [app_config.h](app_config.h)) — XIAO ESP32S3 Sense
 
-| Chức năng | GPIO |
+Nhãn XIAO → GPIO: D0=1 · D1=2 · D2=3 · D3=4 · D4=5 · D5=6 · D6=43 · D7=44 · D8=7 · D9=8 · D10=9.
+
+| Chức năng | GPIO (nhãn) |
 |---|---|
-| I2S BCLK (chung mic + amp) | 41 |
-| I2S WS/LRC (chung) | 42 |
-| I2S DOUT → amp DIN | 21 |
-| I2S DIN ← mic SD | 47 |
-| Nút nhấn | 1 (active LOW) |
-| Camera XCLK / SIOD / SIOC / PCLK / VSYNC / HREF | 15 / 4 / 5 / 13 / 6 / 7 |
-| Camera D0–D7 | 11, 9, 8, 10, 12, 18, 17, 16 |
+| Mic PDM on-board: CLK / DATA | 42 / 41 (không đấu dây, I2S0) |
+| Amp MAX98357A: BCLK / LRC / DIN | **4 (D3) / 5 (D4) / 6 (D5)** (I2S1, TX) |
+| Nút giữ-để-nói (SIG) | 1 (D0), active LOW. `BTN_ALT` = BOOT GPIO0 dùng tạm |
+| Camera XCLK / SIOD / SIOC / PCLK / VSYNC / HREF | 10 / 40 / 39 / 13 / 38 / 47 |
+| Camera D0–D7 (Y2..Y9) | 15, 17, 18, 16, 14, 12, 11, 48 |
+| LED vàng user trên board | 21 (bật khi LOW) — chưa dùng |
 | Đèn chiếu sáng (FLASH_LED_PIN) | **-1 = chưa lắp** |
 
-Chân **còn trống**: 2, 14, 38, 39, 40, 48 (38–40 là thẻ SD, 48 là NeoPixel onboard — chỉ dùng khi chấp nhận bỏ hai thứ đó). Tránh: GPIO0/3/45/46 (strap), 19/20 (USB-JTAG).
+Chân **còn trống**: D1=2, D2=3 (strap, tránh), D6=43/D7=44 (UART0, console đã ở USB nên dùng được), D8–D10=7/8/9 (chung thẻ SD). 🔴 Mic PDM chỉ có trên I2S0 của S3 nên loa phải ở I2S1 → hai cổng độc lập, hết ràng buộc "TX/RX chung khối clock" của board cũ (các mục §5 nói về điều đó chỉ còn là lịch sử).
 
 ### Cài đặt Arduino IDE (bắt buộc)
 
-Board `ESP32S3 Dev Module` · PSRAM `OPI PSRAM` · Partition Scheme `Huge APP (3MB No OTA/1MB SPIFFS)` · Flash Size `16MB` · arduino-esp32 core 3.3.x.
-Không chọn đúng PSRAM OPI + Huge APP thì firmware (~1.23 MB) **không nạp nổi**.
+Board `XIAO_ESP32S3` · PSRAM `OPI PSRAM` · Partition `Default with spiffs (3MB APP/1.5MB SPIFFS)` · Flash 8MB (cố định) · USB CDC On Boot mặc định đã bật · arduino-esp32 core 3.3.x.
+Không chọn PSRAM OPI thì không đủ RAM cho buffer audio/camera.
 
 Thư viện: `esp32-camera`, `driver/i2s_std.h` (ESP-IDF, không dùng `ESP_I2S`), `WiFi`/`WiFiClientSecure`, `esp_http_server`, `Preferences` (NVS), `mbedtls` (SHA1/base64 cho bắt tay WS). WebSocket tự viết ở `src/net/ws_client` — core không kèm `esp_websocket_client`.
 
@@ -103,7 +106,7 @@ Arduino bắt buộc thư mục sketch cùng tên với file `.ino` trong nó, n
 
 | Cổng | Là gì |
 |---|---|
-| **COM8** | ✅ **board** — `USB\VID_303A&PID_1001` (USB-Serial/JTAG gốc của ESP32-S3), trạng thái `OK`, đang cắm |
+| **COM8** | ✅ **board XIAO** (đo 2026-11-23; COM10 là của board GOOUUU cũ) — hiện là "USB Serial Device", trạng thái `OK`. 🔴 Số COM **đổi theo lần cắm** (trước là COM8): tra lại bằng `Get-CimInstance Win32_PnPEntity \| ? Name -match 'COM\d'` rồi thay `-p COMx` bên dưới |
 | COM7 | `USB-SERIAL CH340` — **thiết bị khác**, không phải board này |
 | COM3, COM4, COM5, COM6 | Bluetooth ảo |
 
@@ -115,15 +118,15 @@ FQBN đã gộp sẵn các tuỳ chọn bắt buộc — thiếu một cái là 
 $cli = "D:\AppDownload\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
 
 # chi bien dich (da chay thanh cong)
-& $cli compile -b "esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app,FlashSize=16M,CDCOnBoot=cdc" "d:\Study\innostar\your-eyes-esp32-firmware"
+& $cli compile -b "esp32:esp32:XIAO_ESP32S3:PSRAM=opi,PartitionScheme=default_8MB" "d:\Study\innostar\your-eyes-esp32-firmware"
 
 # bien dich + nap
-& $cli compile --upload -p COM8 -b "esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app,FlashSize=16M,CDCOnBoot=cdc" "d:\Study\innostar\your-eyes-esp32-firmware"
+& $cli compile --upload -p COM8 -b "esp32:esp32:XIAO_ESP32S3:PSRAM=opi,PartitionScheme=default_8MB" "d:\Study\innostar\your-eyes-esp32-firmware"
 
 & $cli monitor -p COM8 -c baudrate=115200
 ```
 
-🔴 **`CDCOnBoot=cdc` là bắt buộc dù bảng Arduino IDE không nhắc.** Board nối PC qua **USB gốc của ESP32-S3** (`VID_303A&PID_1001`, USB-Serial/JTAG) — không có cầu UART trên board, nên **không có COM thứ hai**. Mặc định `CDCOnBoot=default` đẩy `Serial.print` ra UART0 (GPIO 43/44) → nạp xong máy chạy bình thường nhưng Serial **câm hoàn toàn**, rất dễ tưởng là firmware chết.
+🔴 **Với board GOOUUU cũ (FQBN `esp32s3`) `CDCOnBoot=cdc` là bắt buộc; với `XIAO_ESP32S3` thì mặc định đã bật (đã thử, Serial lên).** Board nối PC qua **USB gốc của ESP32-S3** (`VID_303A&PID_1001`, USB-Serial/JTAG) — không có cầu UART trên board, nên **không có COM thứ hai**. Mặc định `CDCOnBoot=default` đẩy `Serial.print` ra UART0 (GPIO 43/44) → nạp xong máy chạy bình thường nhưng Serial **câm hoàn toàn**, rất dễ tưởng là firmware chết.
 
 Mốc so sánh kích thước — lệch nhiều so với nó thì có gì đó vừa đổi:
 
@@ -136,7 +139,9 @@ Mốc so sánh kích thước — lệch nhiều so với nó thì có gì đó 
 | **+ chọn đường phát theo byte thật** (2026-08-16) | **1252939 byte (39%)** | **70800 byte (21%)** |
 | **+ pipeline 4 bước, đẩy ảnh sớm, cue** (2026-08-18) | 1291647 byte (41%) | 77192 byte (23%) |
 | **+ ADPCM theo luồng, bỏ IPv6, gom miếng 4 KB** (2026-08-19) | 1290595 byte (41%) | 77328 byte (23%) |
-| **WS `/v2/session`, 31 cue clip trong flash, live, bỏ HTTP/MP3** (2026-10-20) | **1488535 byte (47%)** | **84880 byte (25%)** |
+| **WS `/v2/session`, 31 cue clip trong flash, live, bỏ HTTP/MP3** (2026-10-20) | 1488535 byte (47%) | 84880 byte (25%) |
+| **+ DEVICE_ID, đo trễ tiếng, TCP connect 6 s, gọn log boot** (2026-10-21) | 1492023 byte (47%) | 85008 byte (25%) |
+| **XIAO ESP32S3 Sense: mic PDM, I2S1 cho loa, lệnh `l`** (2026-11-23, partition 3 MB nên % khác) | **1478304 byte (44%)** | **84836 byte (25%)** |
 
 Tra tên tuỳ chọn khác của board: `arduino-cli board details -b esp32:esp32:esp32s3`.
 
@@ -169,10 +174,10 @@ Tra tên tuỳ chọn khác của board: `arduino-cli board details -b esp32:esp
 |---|---|
 | [camera_device](src/camera/camera_device.h) | dựng `camera_config_t`, `cameraStart()/cameraReinit()/cameraIsReady()`. **Nguồn duy nhất** của frame size + JPEG quality |
 | [camera_tuning](src/camera/camera_tuning.h) | profile cảm biến cho OCR, `cameraWarmUp()`, in setting. Mọi lý do "vì sao đặt số này" nằm trong `.cpp` |
-| [camera_capture](src/camera/camera_capture.h) | `photoCapture()` chụp một LOẠT rồi giữ khung nét nhất vào PSRAM (khoá camera, ép về HD, bỏ khung sót của live); đèn chiếu sáng; `photoMeasureSharpness()` |
+| [camera_capture](src/camera/camera_capture.h) | `photoCapture()` chụp một LOẠT rồi giữ khung nét nhất vào PSRAM (khoá camera, ép về SVGA, bỏ khung sót của live); đèn chiếu sáng; `photoMeasureSharpness()` |
 | [camera_live](src/camera/camera_live.h) | task "live": `liveCam()` chụp liên tục theo fps, `liveCapture()` một ảnh, `liveStop()`, `liveOnPress()` (chỉ dừng OCR, nav sống qua lượt mới). Gửi qua hàm `send` được truyền vào — không biết WS |
 
-`camera_device` còn có `cameraLock()/cameraSetMode()/cameraUseDefault()`: camera init ở **UXGA** để cấp frame buffer đủ lớn cho `capture uxga`, rồi hạ về HD ngay.
+`camera_device` còn có `cameraLock()/cameraSetMode()/cameraUseDefault()`: camera init ở **UXGA** để cấp frame buffer đủ lớn cho `capture uxga`, rồi hạ về SVGA ngay.
 
 ### `src/net/`
 | File | Việc |
@@ -214,7 +219,7 @@ Tra tên tuỳ chọn khác của board: `arduino-cli board details -b esp32:esp
 
 | Muốn đổi | File |
 |---|---|
-| Wi-Fi SSID / mật khẩu | [your-eyes-esp32-firmware.ino:37](your-eyes-esp32-firmware.ino#L37) |
+| Wi-Fi SSID / mật khẩu | **Không cần sửa code**: không nối được thì kính phát AP `VisionCare-Setup` (mật khẩu `visioncare`), vào `192.168.4.1`, chọn mạng + nhập mật khẩu → NVS (`src/net/wifi_portal.cpp`), tự khởi động lại. Mạng đã lưu ưu tiên hơn hằng số mặc định ở [your-eyes-esp32-firmware.ino:37](your-eyes-esp32-firmware.ino#L37). Cổng chỉ chạy khi nối hỏng, 180 s, lưu xong `esp_restart()` để heap sạch cho TLS (+13 KB flash, RAM bình thường +0) |
 | Endpoint WS, công tắc TLS/LAN | [app_config.h:22-57](app_config.h#L22-L57) |
 | Token kính | NVS — `tools/nap_token.ps1` hoặc lệnh `=` |
 | Bộ cue clip | `cues/` rồi `python tools/gen_cue_clips.py` |
@@ -246,6 +251,18 @@ Tra tên tuỳ chọn khác của board: `arduino-cli board details -b esp32:esp
 - **🔴 `pqFlush()` CHỈ task audio được gọi.** Task mạng xoá hàng giữa lúc task audio đang `pqRead()` thì vị trí đọc bị ghi lùi và đoạn cũ phát lại. Socket rớt → task mạng chỉ đặt cờ `s_dropAll`, task audio tự xoá.
 - **🔴 Reply của lượt CŨ phải bị chặn sau khi bấm lượt mới.** Server huỷ lượt cũ khi nhận `turn_start`, nhưng những gì nó đã gửi trước đó vẫn tới SAU `pqFlush()`. Chỉ chặn reply có id kính tự sinh (`t...`) mà không phải lượt hiện tại; `result-*` và câu nói của live phải đi qua.
 - **🔴 Nav live SỐNG qua lượt mới, OCR live thì không.** `liveOnPress()` chỉ dừng OCR. Dừng nhầm nav là tắt cảnh báo vật cản cho tới khi server gửi lại `cam` — tức không bao giờ, vì server tưởng nav vẫn chạy.
+- **🔴 "Đã nhả nút" phải là mức cao LIÊN TỤC, không phải một lần đọc.** Đo 2026-10-21: tín hiệu GPIO1 đứt thoáng qua lúc đang giữ (tiếp xúc lỏng) — `recordWhileHeld()` từng dừng ngay lần đọc cao đầu tiên, bản thu chỉ còn 35–150 ms trong khi người dùng giữ hơn 1 s, server nghe được vài chữ ("Tp") hoặc 0 byte (`no_speech`). Giờ thu dừng sau 100 ms cao liên tục (`RELEASE_STABLE_MS` trong `audio_recorder.cpp`), `waitRelease()` 60 ms, và chỗ quyết định có thu hay không dùng `btnHeld()` (cửa sổ 60 ms). Log in "dung vi: ..." để thấy lý do dừng.
+- **🔴 TLS "HỎNG sau 16–22 s" là KẸT MẠNG, không phải hết RAM (đo 2026-10-21).** Hết RAM thì `connect()` lỗi ngay lập tức. PC cùng lúc đo `curl` tới `api.visioncare-host.uk`: thỉnh thoảng SYN mất hẳn (timeout 25 s), thỉnh thoảng 502 từ Cloudflare — tức server/tunnel phía chủ chập chờn (cùng lúc server đóng WS mã **1011**). Thử bắt tay WS từ PC 5 lần: 101 / 502 / 502 / timeout / timeout. Nên trước khi sửa firmware: chạy `curl` song song và hỏi người giữ server. Firmware chỉ làm được: không chờ lâu vô ích — `WS_CONNECT_MS` = 6 s riêng cho chặng TCP (`ws_client.cpp`), TLS vẫn `NET_HANDSHAKE_S` = 15 s.
+- **🔴 Đẩy ảnh chậm 3–13 s (đo 2026-10-21, ảnh HD q18 chỉ 36–40 KB).** Server xử lý nhanh (STT 125 ms, hiểu ý 132 ms, reply 257 ms sau nhả) — chậm ở chặng kính → server. Tiếng xếp SAU ảnh trên cùng socket nên cũng chờ theo. Số đo song song trên cùng IP Cloudflare 172.67.176.233: PC đẩy 36 KB trong 0.4–0.95 s (38–85 KB/s); kính 2.4–13 s, vài lượt kẹt `WS: ghi dung o 0/37795 byte sau 6–13 s` rồi socket chết (1006) và mở lại mất 1.2–11 s TLS. `ping` PC→kính lúc rảnh VÀ lúc đang đẩy ảnh: 0% mất gói, TB 26–30 ms → **chặng Wi-Fi LAN khoẻ**; nghẽn nằm ở TCP kính ↔ Cloudflare/server. **Đã loại:** `esp_wifi_set_bandwidth(HT20)` (không đổi gì), RSSI (-40..-46 dBm), sleep Wi-Fi (đã `setSleep(false)`), RAM TLS (lỗi ghi ≠ lỗi connect). **Còn nghi:** (a) server/tunnel đọc chậm → Cloudflare ép cửa sổ TCP đóng (cùng nguồn gốc với 502/1011); (b) khác biệt lwip của kính (RTO, cửa sổ nhỏ). Phép thử quyết định chưa làm: client WS trên PC gửi đúng chuỗi turn_start → 0x01 40 KB → 0x03 → turn_end bằng token thật, đo thời gian từng khung (lưu ý: sẽ đá phiên kính bằng mã 4000).
+- **🔴 "Kẹt ghi rồi 1006 sau 6–13 s" là do CHÍNH firmware (tìm ra 2026-10-21).** Core 3.3.x chép `setConnectionTimeout()` vào `sslclient->socket_timeout`, và `send_ssl_data()` bỏ cuộc khi quá số đó mà không đẩy được bản ghi TLS nào. Hạ connect xuống 6 s (`WS_CONNECT_MS`) là hạ luôn hạn ghi xuống 6 s, nên đường lên chậm khựng vài giây thì core tự đóng socket. `setTimeout()` là biến của `Stream`, core TLS **không đọc**. Đã sửa: lớp `WsTlsClient` trả `socket_timeout` về `WS_IO_MS` (20 s) ngay sau connect. `writeAll()` giờ đưa cho core từng miếng 4 KB: `write()` của TLS chỉ trả về khi đã đẩy HẾT buffer, nên log "0/37795" cũ không có nghĩa là chưa đi byte nào. Đường lên chậm thì vẫn chậm, đo cùng ngày qua mạng `A0912b`: ảnh 41 KB mất 8.8 s, 30 KB mất 9.4 s (3–5 KB/s). Server đo được từ 20:45 đường lên của mạng này chậm 3–6×; đó là lỗi mạng, không phải firmware.
+- **🔴 Bộ đệm gửi TCP của core quá nhỏ cho đường lên hay mất gói (sửa 2026-10-22).** sdkconfig dựng sẵn của core 3.3.10: `CONFIG_LWIP_TCP_SND_BUF_DEFAULT` 5744 B (4 gói), `CONFIG_LWIP_TCP_RTO_TIME` 3000 ms. Chỉ 4 gói trên đường thì mất một gói hiếm khi đủ 3 dup-ACK → chờ RTO 3 s, 6 s, 12 s. Đo: cùng ảnh 24 KB lúc 381 ms, lúc 2.5 s, lúc 13.4 s. Không build lại được lib, nên `growSendBuffer()` (`ws_client.cpp`) nới `pcb->snd_buf` của đúng socket WS lên 16384 ngay sau connect. Trần thật là `TCP_SND_QUEUELEN` 16 pbuf, nên số lớn hơn vô ích. Boot phải in `TCP: bo dem gui 5744 -> 16384 B`. Sau sửa: ảnh 88–487 ms (8/8), tiếng gửi xong 3–5 ms sau nhả, nhả → reply 159–505 ms; người dùng xác nhận nhanh hơn hẳn. Lên core mới thì kiểm lại tên trường `snd_buf` và hai số sdkconfig.
+- **🔴 Mạng nhiều AP cùng tên: phải chọn AP mạnh nhất (sửa 2026-12-08).** Mặc định core `FAST_SCAN` bám AP đầu tiên trùng tên. Trên `UIT Public` kính bám AP -84 dBm, TCP 443 hỏng 8 lần rồi tự khởi động lại; nối lại vào AP gần thì -66 dBm, mở phiên trong 2 s. `wifiConnect()` giờ đặt `WIFI_ALL_CHANNEL_SCAN` + `WIFI_CONNECT_AP_BY_SIGNAL`.
+- **🔴 Live không được ăn hết đường lên khi đang có lượt (sửa 2026-12-08).** Vòng gửi từng xen một khung JPEG nguyên (~6 KB, nav 8 fps) sau mỗi miếng tiếng ~1 KB: tiếng của lượt kẹt 25 KB suốt 21 s, reply tới muộn bị chặn là "lượt cũ" (bấm-không-nói để dừng nav mất tác dụng), lượt sau chờ 2.5 s mới được thu nên mất cả câu. Giờ lượt đang bận thì tối đa 1 khung live / `LIVE_TURN_GAP_MS` (2 s), `device_session.cpp`.
+- **🔴 Bản thu lặng không được khuếch đại (sửa 2026-12-08).** Mic PDM XIAO lúc lặng: đỉnh 80–97 nhưng RMS ~2 (xung nhọn). Nhân ×64 thành ~-16 dBFS, STT bịa ra chữ ("Đây"). `dspStreamPrep()` giữ hệ số 1 tới khi gặp miếng RMS ≥ `DSP_VOICE_RMS` (16). Phòng ồn/đặt sát loa PC thì vẫn qua ngưỡng — server phải tự lọc thêm.
+- **Debug server (spec §7.2):** kính in `server nghe: "<stt>" -> <intent>`, `cue N : <id>` (từ `reply`) và `server noi : "<text>"` (từ `reply_end`). `hello` khai thêm `uptime_ms`, `reset_reason`, `rssi`.
+- **Log `WS: server tra 'HTTP/1.1 502 Bad Gateway' thay vi 101`** = TLS xong, Cloudflare nhận, nhưng origin (server) không trả lời. Không phải lỗi kính; kính cứ backoff mở lại.
+- **`TLS_MIN_BLOCK` = 44 KB** (`audio_service.cpp`), không còn 48 KB: đã đo khối liền 47–49 KB mà TLS vẫn hỏng vì mạng, ngưỡng 48 KB sát 49140 B nên suýt khởi động lại oan. Quan sát cùng ngày: sau ~7 lần mở hỏng liên tiếp khối liền RAM nội tụt 86004 → 38900 B (phân mảnh do chính các lần thử), nên khởi động lại vẫn chạy đúng thiết kế khi server chết lâu — nhưng nghĩa là **server sập vài phút là kính tự reboot**. Chưa xử: nếu phiền thì tăng `RESTART_FAILS` hoặc giãn backoff sau N lần hỏng.
+- **Log boot đã gọn (2026-10-21):** `Serial.setDebugOutput(false)`, bỏ khối "CAMERA INFO"/"SETTING HIEN TAI" (`cameraPrintSettings()` còn định nghĩa nhưng không ai gọi), warm-up chỉ in khung đáng ngờ. Mất log core thì muốn xem lại phải bật `Serial.setDebugOutput(true)` trong `setup()`. `hello.device` = `DEVICE_ID` (`app_config.h`, "glasses-123"); để rỗng thì tự sinh theo MAC.
 - **Bấm không nói vẫn phải `turn_end`.** Với server này, bấm-nhả không lời khi đang phát nhạc/chỉ đường = "dừng" (spec mục 5.5). Đã bỏ ngưỡng `MIN_MS` cũ.
 - **Mask key WS = 0x00000000 là cố ý.** Hợp lệ cú pháp RFC, XOR với 0 không đổi nên không phải chép + xor 60 KB ảnh. Yêu cầu "khoá không đoán được" là chống đầu độc cache proxy từ JavaScript trình duyệt — không áp dụng cho kính.
 - **Hazard tới lúc đang GIỮ nút thì phát sau khi nhả.** Mic và loa chung một cụm I2S full-duplex; phát lúc đang thu thì mic thu luôn tiếng bíp gửi lên STT.
@@ -279,7 +296,7 @@ kính → server
   text  {"t":"hello","device":"glasses-<mac>","token":"<NVS>","cue_version":2,"fw":"2.0.0","accept":"ima_adpcm"}
   text  {"t":"ping"}                                   mỗi 25 s, kể cả lúc rảnh
   text  {"t":"turn_start","turn":"t<boot>-<n>","t_press_ms":...}
-  bin   0x01 + JPEG (HD)                               ngay sau chụp, trong lúc đang nói
+  bin   0x01 + JPEG (SVGA)                             ngay sau chụp, trong lúc đang nói
   bin   0x03 + ADPCM thô (IMA 4-bit, 16 kHz, mono, khối 256, KHÔNG RIFF) từng ~1 KB
   text  {"t":"turn_end","turn":...,"t_release_ms":...} kể cả khi bấm không nói (= "dừng")
   bin   0x04 + JPEG                                    khung live, chỉ khi server bật live
@@ -298,7 +315,7 @@ Firmware khai `cue_version` = bản clip trong flash. Bằng server → server c
 
 ### Token
 - Server đọc `VISIONCARE_DEVICE_CLIENT_TOKEN`. Kính giữ token trong **NVS**, không biên dịch cứng, không in ra log.
-- Nạp: `powershell -ExecutionPolicy Bypass -File tools\nap_token.ps1` (đọc `.env`, gửi `=<token>` qua COM8), hoặc gõ `=<token>` trong Serial Monitor. NVS sống qua mọi lần nạp firmware.
+- Nạp: `powershell -ExecutionPolicy Bypass -File tools\nap_token.ps1` (đọc `.env`, gửi `=<token>` qua cổng COM của board — xem bảng Cổng COM), hoặc gõ `=<token>` trong Serial Monitor. NVS sống qua mọi lần nạp firmware.
 - `.env` nằm trong `.gitignore` — **đừng commit**.
 
 ### Cue clip
@@ -325,9 +342,11 @@ Trả tiếng: `ffmpeg -i tts.wav -ar 16000 -ac 1 -c:a adpcm_ima_wav -block_size
 | `c` | chụp thử + đo độ nét, không gửi đi đâu |
 | `m` | nghe so sánh hai kiểu ghi khe I2S (đoán chế độ SD_MODE của amp) |
 | `t` | phát sin sạch tăng dần biên độ, đo méo tiếng bằng chính mic |
+| `k` | phát sin 440 Hz LIÊN TỤC 30 s (gõ ký tự bất kỳ để dừng) để đo bằng đồng hồ: BCLK/LRC ~1.6 V = ESP32 ra xung đúng; VIN amp ~5 V; SD > 1.4 V hoặc hở. Dùng khi `t` im lặng |
 | `w` | kiểm tra đường mạng theo chặng: Wi-Fi → DNS → TCP/TLS (bỏ qua TLS nếu RAM liền < 50 KB), ép thử IPv4/IPv6, rồi in trạng thái phiên |
 | `s` | quét mọi AP 2.4 GHz bắt được, đánh dấu cái trùng `WIFI_SSID` |
 | `n` | đo nền nhiễu khi camera BẬT và khi camera TẮT |
+| `l` | đo mức mic PDM 6 giây (thanh bar, RMS, đỉnh) — kiểm mic không cần loa hay nút |
 | `r` | in bộ nhớ còn lại — RAM nội và PSRAM tách riêng, kèm khối liền lớn nhất |
 
 Mỗi lượt bấm nút in bảng thời gian (turn_start → chụp → thu + nén + đẩy → chờ nhả → turn_end) rồi in bộ nhớ. Không có `reply` trong 15 s sau `turn_end` → kêu bíp lỗi.

@@ -17,6 +17,10 @@ extern const char* WIFI_PASSWORD;
 // thoi gian cho. In day du dia chi IPv4 va IPv6 de con chan doan.
 bool wifiConnect(unsigned long timeoutMs);
 
+// Goi WiFi.begin() voi mang dang dung (da luu hoac mac dinh) roi tra ve NGAY,
+// khong cho. Danh cho cong cau hinh thu noi lai trong luc dang phat AP.
+void wifiBeginCurrent();
+
 // Kiem tra duong mang theo tung chang: WiFi -> DNS -> TCP/TLS toi API_HOST.
 // Khong chup, khong thu, khong gui — chi de biet hong o chang nao. Neu chua
 // vao duoc mang thi quet song thay cho ba chang do.

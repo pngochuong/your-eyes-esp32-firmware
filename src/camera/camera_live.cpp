@@ -10,6 +10,14 @@ static const int    LIVE_MAX_FPS   = 15;
 // Muc nen cho `capture` don: server khong noi, ma anh nay de OCR doc chu nho.
 static const int    CAPTURE_QUALITY = 12;
 
+// 🔴 OCR live tu thoat khi server khong gui `end`. Server het tran can chu
+// (OCR_ALIGN_TIMEOUT_S = 20 s) ma khong co anh nao thi CHI noi "Thoat doc chu."
+// va khong gui `end` (docs/2026-10-21-firmware-thay-doi-can-sua.md muc 5).
+// Khong tu dung thi camera day VGA 5 fps len mai cho toi lan bam sau. Tinh tu
+// lenh live gan nhat (`cam`/`capture`), du rong cho 20 s can chu + doc lai.
+// Nav KHONG co tran: no chi dung khi server bao `end`.
+static const unsigned long OCR_IDLE_MAX_MS = 45000;
+
 static LiveSendFn        s_send = nullptr;
 static TaskHandle_t      s_task = nullptr;
 
@@ -22,6 +30,7 @@ static volatile int         s_quality = 12;
 static volatile bool        s_capReq  = false;
 static volatile framesize_t s_capSize = FRAMESIZE_UXGA;
 static volatile bool        s_paused  = false;
+static volatile unsigned long s_lastCmd = 0;     // millis() cua `cam`/`capture` gan nhat
 
 LiveKind liveKind() { return s_kind; }
 
@@ -80,6 +89,13 @@ static void liveTask(void *) {
       continue;
     }
 
+    if (s_kind == LIVE_OCR && millis() - s_lastCmd > OCR_IDLE_MAX_MS) {
+      Serial.printf("Live OCR: %lu s khong co lenh moi, server khong gui `end` — tu dung\n",
+                    OCR_IDLE_MAX_MS / 1000);
+      liveStop();
+      continue;
+    }
+
     int fps = s_fps;
     if (fps < 1) fps = 1;
     if (fps > LIVE_MAX_FPS) fps = LIVE_MAX_FPS;
@@ -113,6 +129,7 @@ void liveCam(LiveKind kind, framesize_t fs, int fps, int quality) {
   s_size    = fs;
   s_fps     = fps;
   s_quality = quality;
+  s_lastCmd = millis();
   if (s_kind != kind)
     Serial.printf("Live %s: %s, %d fps, nen %d\n", kindName(kind),
                   cameraFrameSizeName(fs), fps, quality);
@@ -122,6 +139,7 @@ void liveCam(LiveKind kind, framesize_t fs, int fps, int quality) {
 
 void liveCapture(framesize_t fs) {
   s_capSize = fs;
+  s_lastCmd = millis();
   s_capReq  = true;
   wake();
 }
