@@ -110,19 +110,16 @@ static size_t frameHead(uint8_t *h, uint8_t op, size_t payload) {
 static bool sendFrame(uint8_t op, const uint8_t *pre, size_t preLen,
                       const uint8_t *p, size_t n) {
   if (!g_open) return false;
-  uint8_t head[16 + 512];
-  size_t  h = frameHead(head, op, preLen + n);
-  if (preLen) { memcpy(head + h, pre, preLen); h += preLen; }
-
-  // Khung nho (JSON, ping, khoi tieng 1 KB) gom vao MOT lan ghi = mot goi tin.
-  // TCP_NODELAY dang bat, ghi ba lan la ba goi.
-  bool ok;
-  if (n <= sizeof(head) - h) {
-    if (n) memcpy(head + h, p, n);
-    ok = writeAll(head, h + n);
-  } else {
-    ok = writeAll(head, h) && writeAll(p, n);
-  }
+  // Gom header voi payload dau de TCP_NODELAY khong day rieng goi chi co header.
+  // Khung audio 1 KB vua tron mot lan ghi. Anh chi chep mieng dau, phan con lai
+  // ghi thang tu frame buffer.
+  uint8_t first[1280];
+  size_t h = frameHead(first, op, preLen + n);
+  if (preLen) { memcpy(first + h, pre, preLen); h += preLen; }
+  size_t copied = min(n, sizeof(first) - h);
+  if (copied) memcpy(first + h, p, copied);
+  bool ok = writeAll(first, h + copied);
+  if (ok && copied < n) ok = writeAll(p + copied, n - copied);
   if (!ok) { g_c.stop(); g_open = false; }
   return ok;
 }

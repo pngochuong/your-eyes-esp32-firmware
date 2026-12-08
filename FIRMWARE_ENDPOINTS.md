@@ -77,12 +77,17 @@ Text sai JSON/thiếu `t`/loại lạ, binary rỗng/loại lạ -> `{"t":"error
 | Khung | Nội dung | Ghi chú |
 |---|---|---|
 | text `hello_ok` | `{"t":"hello_ok","session":"a1b2c3d4e5f6","cue_version":2,"ping_s":25}` | `cue_version` là bản cue của server. |
-| text `reply` | `{"t":"reply","turn":"<id>","cues":["received"],"live":null,"audio":{...}}` | Gửi **ngay** khi có kết quả, trước audio. `live` là `"ocr"`, `"nav"` hoặc `null`. `audio` là `null` khi chỉ có cue, nếu không `{"format":"ima_adpcm;rate=16000;channels=1;block=256","sample_rate":16000,"preroll_s":0.2}`. |
+| text `reply` | `{"t":"reply","turn":"<id>","cues":["received"],"live":null,"audio":{...},"stt":"mấy giờ rồi","intent":"chat"}` | `stt`, `intent` chỉ để gỡ lỗi (mục 7.2). Gửi **ngay** khi có kết quả, trước audio. `live` là `"ocr"`, `"nav"` hoặc `null`. `audio` là `null` khi chỉ có cue, nếu không `{"format":"ima_adpcm;rate=16000;channels=1;block=256","sample_rate":16000,"preroll_s":0.2}`. |
 | binary `0x02` + ADPCM | khối audio | Bội số của 256 byte. |
-| text `reply_end` | `{"t":"reply_end","turn":"<id>"}` | Hết audio của `reply` đó. |
+| text `reply_end` | `{"t":"reply_end","turn":"<id>","text":"Bây giờ là 2 giờ chiều."}` | Hết audio của `reply` đó. `text` = câu server đã đọc, chỉ để gỡ lỗi (mục 7.2). |
 | text `cam` / `capture` / `cue` / `hazard` / `end` | khung live | Mục 6. |
 | text `pong` | `{"t":"pong"}` | |
 | text `error` | `{"t":"error","code":"rate_limited"\|"too_large"\|"bad_frame"}` | Kết nối giữ nguyên. |
+
+**Mọi khung text server gửi cho kính (không bật `debug`) ngắn hơn 1536 byte** ở đường lượt lệnh; trường lạ thì kính bỏ qua.
+
+**Lượt không nghe ra tiếng nói**: `reply` có `cues:["no_speech"]`, `audio:null`, `stt:""`, rồi `reply_end`; không có khối `0x02` nào. Kính
+phải phát clip `no_speech` từ flash. Đây không phải lỗi giao thức. (Bấm không nói khi đang phát nhạc/chỉ đường thì là "dừng", mục 5.)
 
 Kính có `cue_version` thấp hơn server: `reply.cues` là `[]` và cue được **đọc thành tiếng** trong audio (kính cũ vẫn nghe đủ).
 
@@ -126,8 +131,8 @@ Với lệnh có tác dụng phụ (gọi điện, khẩn cấp, đặt xe, gử
    gian đọc lại. Audio đọc lại chưa tới kính thì lệnh **không bao giờ chạy** (fail closed).
 3. **Huỷ**: trong cửa sổ đó, bấm nút (`turn_start`), gửi `cancel`, hoặc đóng socket đều huỷ lệnh; lệnh không được gửi tới điện thoại.
    Kính không phải làm gì thêm ngoài việc gửi đúng khung. Rớt mạng giữa chừng cũng huỷ.
-4. **Nghi ngờ thì hỏi lại**: nếu độ tin cậy nhãn dưới 0,999 (hoặc không phải Gemma), server trả "Gọi cho mẹ phải không?" và chưa chạy gì
-   (~1 trên 10 lệnh làn D). Với kính đây là một `reply` bình thường; người dùng trả lời bằng **lượt kế tiếp** ("đúng", "có", "không", "thôi"...).
+4. **Nghi ngờ thì hỏi lại**: khi server chưa đủ chắc, nó trả "Gọi cho mẹ phải không?" và chưa chạy gì. Với kính đây là một `reply` bình
+   thường; người dùng trả lời bằng **lượt kế tiếp** ("đúng", "có", "không", "thôi"...).
    Chỉ câu ngắn (<= 3 từ, toàn từ đồng ý/từ chối) mới tính; câu khác bị coi là lượt mới. Hết hạn sau 30 s. Câu trả lời cho một câu hỏi
    thiếu thông tin ("Bạn muốn đi đâu?", hạn 60 s) cũng được hỏi xác nhận lại trước khi chạy.
 5. **Bấm nút không nói** khi đang phát nhạc hoặc đang chỉ đường = "dừng" (dừng nhạc / dừng chỉ đường, kèm `end` nếu nav live đang chạy).
@@ -196,6 +201,41 @@ kính   (bấm nút hỏi giờ: turn_start mới, nav vẫn chạy, hazard vẫ
 - `played` ghi đủ 4 mốc theo `millis()` của kính: `t_press_ms` (trong `turn_start`), `t_release_ms` (trong `turn_end`), `first_byte_ms`
   (byte audio đầu tới kính), `first_audio_ms` (tiếng đầu ra loa). Server ghi mỗi lượt một dòng vào `<STORAGE_DIR>/metrics/turns.jsonl` và
   thêm một dòng bổ sung khi `played` tới (ghép theo `turn`). Kính cứ gửi đủ mốc, kể cả với `result-*`.
+
+### 7.1 Thống kê sử dụng dùng `played` và `hello` (không đổi hợp đồng)
+
+- Server chốt "một lượt dùng" khi kính báo `played` cho lượt đó (cộng điện thoại báo kết quả với lệnh làn D). Không có `played` thì lượt
+  chốt `unconfirmed` sau độ dài audio + 10 s. `played` lặp lại cho cùng lượt bị bỏ qua. Firmware mới có thể thêm `"aborted":true` khi
+  phát bị cắt giữa chừng (`pqFlush`) — server tính lượt đó là `completed_early`; firmware cũ không gửi thì thôi.
+- `hello` có thể kèm (không bắt buộc) `uptime_ms`, `reset_reason`, `wifi_drops`, `last_wifi_reason`, `rssi` (số nguyên; `rssi` từ -127 tới 0)
+  và `fw`. Server chỉ dùng làm số chẩn đoán của phiên kết nối; giá trị sai kiểu/ngoài khoảng bị bỏ, không làm hỏng `hello`.
+- Server không ghi câu nói, ảnh, chữ đọc được, số tiền, tên/số điện thoại người thân vào thống kê; mã kính chỉ được AB lưu dưới dạng băm.
+
+### 7.2 Gỡ lỗi: kính in được server nghe gì, nói gì
+
+| Trường | Khung | Nội dung | Trần |
+|---|---|---|---|
+| `stt` | `reply` | chữ server nghe được từ `0x03` của lượt (`""` = không nghe ra, hoặc `result-*`) | 240 byte UTF-8 |
+| `intent` | `reply` | ý định server hiểu (`chat`, `ocr`, `money`, `contact_call`, ... ; `""` khi `no_speech`) | |
+| `text` | `reply_end` | các câu server đã đọc trong `reply` đó (`""` khi chỉ có cue) | 600 byte UTF-8 |
+
+Một dòng (không có xuống dòng), dài quá thì cắt và thêm `…`. `text` nằm ở `reply_end` vì `reply` đi trước khi câu trả lời được sinh xong.
+Lượt bị cắt (lượt mới, rớt mạng) thì không có `reply_end`. Chữ do live đọc (OCR) không có `reply_end`: muốn xem thì khai `hello.debug`
+(mục 15.2, khung `say`). Firmware: đọc bằng `jStr(j,"stt",...)`, `jStr(j,"intent",...)`, `jStr(j,"text",...)` với bộ đệm `static` >= 241,
+24 và 601 byte rồi in qua Serial. Không dùng ba trường này để điều khiển hành vi.
+
+Server ghi vào `storage/server.log`, mỗi lượt WS hai dòng cùng id lượt (`grep '<turn>' storage/server.log`):
+
+```
+v2 turn t7 | nghe='mấy giờ rồi' -> chat/A (model) | mức=(-27.4, -6.1) dBFS (rms, đỉnh) | audio=1.80s upload=1.95s ...
+v2 mốc t7 | turn_start 14:02:11.120 | ảnh +310ms (41230 B) | audio +330ms..+1900ms (14592 B) | turn_end +1950ms | reply +1990ms
+  | tiếng đầu +2600ms | reply_end +3900ms | giữ nút 1800ms, đường lên trễ thêm 150ms | nghe='mấy giờ rồi' | cues=-
+```
+
+(`v2 mốc` là một dòng; ở đây ngắt cho dễ đọc.) Mốc `+ms` tính từ lúc server nhận `turn_start`; `reply`/`tiếng đầu` là lúc server **gửi**.
+`đường lên trễ thêm` = (nhận `turn_end` − nhận `turn_start`) − (`t_release_ms` − `t_press_ms`): lớn thì ảnh/audio bị dồn ở WiFi, tunnel hoặc
+hàng gửi của kính, không phải server xử lý. `mức` rất thấp (rms dưới khoảng -50 dBFS) kèm `no_speech` thì kiểm mic. Các mốc cũng nằm trong
+`storage/metrics/turns.jsonl` (`server_ms`, `audio_rms_dbfs`, `audio_peak_dbfs`).
 
 ## 8. Đường HTTP còn giữ
 
@@ -266,6 +306,17 @@ cloudflared -> origin) mà firmware không giảm được. Hệ quả cho firmw
    tối đa `IMAGE_WAIT_S` = 1,5 s trước khi trả lời làn cần ảnh.
 4. Stream `0x03` trong lúc nói, đừng gom đến lúc nhả nút: server đoán ý và khởi động sớm trên phần đã tới.
 
+### 12.1 Đường lên là nút cổ chai cần canh
+
+Đo trên kính thật 08/12/2026 (WiFi + tunnel), giữ nút ~3,15 s: server nhận `turn_end` sau `turn_start` 11,66 s (lượt `t110c-1`) và
+7,99 s (`t110c-2`), tức đường lên trễ thêm 8,5 s và 4,8 s; server quyết định xong trong dưới 20 ms sau `turn_end`.
+
+- Một khung WS đang gửi thì khung sau phải chờ: ảnh `0x01` lớn gửi trước sẽ giữ cả audio và `turn_end`. Đối chiếu dòng `Day xong anh
+  ... KB trong ... ms` trên Serial với mốc `ảnh +...ms` của server.
+- Giảm được thì giảm: cỡ/chất lượng JPEG của `0x01` (server thu về cạnh dài 896 px cho model; đọc tiền và đọc một ảnh cần nét hơn, đo lại
+  sau khi giảm).
+- Muốn đổi thứ tự gửi (audio trước, ảnh sau) thì đo trước: sau `turn_end` server chỉ chờ ảnh tối đa 1,5 s (`IMAGE_WAIT_S`).
+
 ## 13. Máy trạng thái gợi ý
 
 ```
@@ -322,7 +373,8 @@ mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xe
 | `{"t":"trace","turn",...}` | sau khi lượt xử lý xong, **trước** `reply` | `transcript:str`, `intent:str\|null`, `lane:str\|null`, `source:str` (nguồn quyết định ý định), `confidence:float\|null` (null khi không có bộ phân loại chấm), `params:dict` (tham số làn D; `{}` nếu không có), `cues:[str]`, `live:"ocr"\|"nav"\|null`, `timings:{audio_s,upload_s,final_stt_s,intent_s,route_s,release_to_reply_s}` (giây), `pending:str\|null` (câu đang chờ lượt sau, vd "Bạn muốn đi đâu?" / "Chỉ đường tới … phải không?") |
 | `{"t":"say","turn","text"}` | mỗi câu được đưa vào TTS: lượt thường, `result-*`, outbox live nav, OCR đọc, cue đọc thay clip | `text:str`; `turn` là id lượt đang nói (`result-<id>` cho kết quả hành động) |
 | `{"t":"det","w","h","boxes":[{"kind","score","box":[x0,y0,x1,y1],"level"}],"hazard":{"level","dir","kind"}\|null,"sent":bool}` | mỗi khung live nav đã xử lý | `box` chuẩn hoá 0..1 theo `w,h` (ảnh đã giải mã); `level` từng hộp theo `hazard.level_of`; `hazard` null khi khung an toàn; `sent` = khung `hazard` có thật sự đi tới kính (qua chống làm phiền) |
-| `{"t":"ocr","w","h","boxes":[[x0,y0,x1,y1]],"cue":str\|null,"capture":bool}` | mỗi khung live OCR đã giải mã | `boxes` là **pixel** theo `w,h` (ảnh xám đã thu nhỏ, tối đa 800 px cạnh dài); `cue` = cue căn khung vừa gửi; `capture` = vừa ra lệnh chụp |
+| `{"t":"ocr","w","h","boxes":[[x0,y0,x1,y1]],"cue":str\|null,"capture":false}` | mỗi khung live OCR đã giải mã | `boxes` là **pixel** theo `w,h` (ảnh xám đã thu nhỏ, tối đa 800 px cạnh dài); `cue` = cue căn khung vừa gửi |
+| `{"t":"ocr","w","h","boxes":[],"cue":null,"capture":true,"capture_size":str,"capture_ms":int}` | đã nhận JPEG đủ cỡ cho OCR, cả đường căn khung và chụp một ảnh | `capture_size` là cỡ trong lệnh `capture`; `w,h` là kích thước JPEG nhận được; `capture_ms` tính từ lúc server bắt đầu gửi lệnh đến lúc nhận ảnh |
 | `{"t":"mode","obstacle":bool,"ocr":bool,"navigating":bool,"music":bool,"call":str\|null}` | ngay sau `hello_ok`; mỗi khi live bắt đầu/kết thúc; sau mỗi lượt và mỗi `result-*` | `obstacle` = live nav đang chạy, `ocr` = live OCR đang chạy, `navigating`/`music` = điện thoại đang dẫn đường/phát nhạc; `call` = `"ringing_out"\|"ringing_in"\|"active"\|null` (trạng thái cuộc gọi, mục 16) |
 
 ## 16. Cuộc gọi và tin nhắn (qua internet, như Messenger)

@@ -76,6 +76,8 @@ void consolePoll() {
     diagSlotCompare();
   } else if (c == 't' || c == 'T') {
     diagSpeakerTone();
+  } else if (c == 'k' || c == 'K') {
+    diagAmpHold(30);
   } else if (c == 'w' || c == 'W') {
     Serial.println("\n===== KIEM TRA MANG =====");
     wifiSelfTest();
@@ -104,6 +106,8 @@ void consolePoll() {
   } else if (c == 's' || c == 'S') {
     Serial.println("\n===== QUET SONG WIFI =====");
     wifiScanReport();
+  } else if (c == 'l' || c == 'L') {
+    diagMicLevel();
   } else if (c == 'n' || c == 'N') {
     diagNoiseVsCamera();
   } else if (c == 'c' || c == 'C') {
