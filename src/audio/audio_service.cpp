@@ -162,6 +162,7 @@ static void hDown() {
   s_dropAll  = true;
   s_skipping = false;
   liveStop();
+  s_pendingLive = LIVE_NONE;
   if (s_waiting) s_lost = true;
   // Muc 16.2: rot phien thi server cup cuoc goi thuong. Chuoi khan cap van
   // chay — server gui lai `call_state` ngay sau hello_ok, luc do moi vao lai.
@@ -372,6 +373,10 @@ static void runTurn(bool simulated, unsigned long holdMs) {
   // nhan turn_start (muc 4.2), nen phan con trong hang la phan bo di.
   pqFlush();
   liveOnPress();
+  // 🔴 Bo `live` cua reply cu chua kip co `cam` (luot bi huy giua chung).
+  // Con sot lai thi `cam` qvga ke tiep — server dung lai nav — bi coi la OCR,
+  // va lan bam sau liveOnPress() tat mat canh bao vat can.
+  s_pendingLive = LIVE_NONE;
 
   if (!sessionReady()) {
     Serial.println("Chua co phien voi server — keu loi, thu mo lai ngay");

@@ -744,9 +744,12 @@ static void sessTask(void *) {
 void sessionBegin(const SessionHandlers &h) {
   H = h;
   uint64_t mac = ESP.getEfuseMac();
-  snprintf(g_device, sizeof(g_device), "glasses-%02x%02x%02x%02x%02x%02x",
-           (uint8_t)(mac), (uint8_t)(mac >> 8), (uint8_t)(mac >> 16),
-           (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+  if (DEVICE_ID[0])
+    strncpy(g_device, DEVICE_ID, sizeof(g_device) - 1);
+  else
+    snprintf(g_device, sizeof(g_device), "glasses-%02x%02x%02x%02x%02x%02x",
+             (uint8_t)(mac), (uint8_t)(mac >> 8), (uint8_t)(mac >> 16),
+             (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
   if (!g_q) g_q = xQueueCreate(16, sizeof(OutMsg));
 
   // Lan mo DAU chay ngay tren task goi — xem ghi chu o header: bat tay TLS

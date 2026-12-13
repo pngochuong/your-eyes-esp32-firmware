@@ -28,15 +28,20 @@
 //
 //   framesize      byte anh    @ 9 KB/s (hotspot 4G)   @ FTTH
 //   UXGA 1600x1200  ~127 000        14.1 s             ~0.3 s
-//   HD   1280x720    ~67 000         7.4 s             ~0.2 s   <- dang dung
-//   SVGA  800x600    ~30 000         3.3 s             ~0.1 s
+//   HD   1280x720    ~67 000         7.4 s             ~0.2 s
+//   SVGA  800x600    ~30 000         3.3 s             ~0.1 s   <- dang dung
 //   VGA   640x480    ~15 000         1.7 s             ~0.1 s
 //
-// Tren duong nhanh thi con so nao cung khong dang ke — cu de HD cho OCR de
-// doc. Chi ha xuong SVGA/VGA khi buoc phai chay tren duong vai KB/s, va biet
-// ro la doi lai chu nho se khong doc duoc nua.
-static framesize_t camFrameSize  = FRAMESIZE_HD;    // 1280 x 720
-static int         camJpegQuality = 18;
+// 🔴 2026-10-21: ha anh luot xuong SVGA (de xuat cua client, de tang toc).
+// Server thu MOI anh luot ve canh dai 896 cho Gemma (LLM_IMAGE_MAX_SIDE) tru
+// doc chu/doc tien, nen HD chi con 896x504 = 452 nghin diem khi toi Gemma;
+// SVGA 800x600 = 480 nghin diem, lai la ca khung 4:3 (HD cua OV2640 cat bot
+// tren duoi). Ta canh/hoi/tim do khong mat gi, byte con khoang mot nua.
+// Chu nho can do phan giai cao thi live OCR cua server tu xin `capture uxga`
+// (camAllocSize van UXGA). Chua chot: server dang doc THANG anh luot cho doc
+// chu (neu can khung dat) va doc tien — hai viec do can server xac nhan.
+static framesize_t camFrameSize  = FRAMESIZE_SVGA;  // 800 x 600
+static int         camJpegQuality = 12;
 
 // Co frame buffer cap phat luc init. Lon hon camFrameSize de lenh `capture`
 // cua live OCR lay duoc UXGA ma khong phai init lai camera.
@@ -50,8 +55,8 @@ static int         camJpegQuality = 18;
 static framesize_t camAllocSize = FRAMESIZE_UXGA;
 
 // Che do dang nap vao cam bien, de cameraSetMode() bo qua khi khong doi.
-static framesize_t camCurSize    = FRAMESIZE_HD;
-static int         camCurQuality = 18;
+static framesize_t camCurSize    = FRAMESIZE_SVGA;
+static int         camCurQuality = 12;
 
 static SemaphoreHandle_t camMutex = nullptr;
 
