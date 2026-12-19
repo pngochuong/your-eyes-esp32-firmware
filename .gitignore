@@ -1,6 +1,7 @@
 # Bí mật — không bao giờ commit
 .env
 secrets.h
+local_config.h
 
 # Sản phẩm build của arduino-cli / Arduino IDE
 build/

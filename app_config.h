@@ -89,17 +89,19 @@ static const int NET_HANDSHAKE_S = 15;
 // khong dang ke; anh sach quan trong hon vai khung hinh moi giay.
 #define CAM_XCLK_HZ  20000000
 
-// 1 = camera xuat anh THO (YUV422), ESP32 tu nen JPEG. 0 = cam bien tu nen JPEG.
-//
-// 🔴 Bat vi phan cung: do 2026-12-16, chan du lieu Y4 (GPIO18) bi HO — keo len
-// doc 100%, keo xuong doc 0%, khong co canh nao; 7 chan con lai binh thuong.
-// O che do JPEG mat mot bit la hong ca file (marker 0xFF sai) -> 0 khung, du
-// cam bien van doc duoc PID. Anh tho chi mat bit 2 cua moi byte (lech <= 4/255)
-// nen van dung duoc.
-// Gia phai tra: nen bang CPU (src/camera/jpeg_yuv; frame2jpg cu ton QVGA ~80 ms,
-// SVGA ~510 ms); frame buffer chi cap toi SVGA (anh tho UXGA 3.8 MB/khung) nen
-// `capture uxga` bi kep ve SVGA. Thay module camera xong thi dat lai 0.
-#define CAM_SOFT_JPEG  1
+// Cau hinh rieng cua tung may (khong commit): tao local_config.h o thu muc goc
+// de ghi de cong tac ben duoi, vd `#define CAM_SOFT_JPEG 1`.
+#if __has_include("local_config.h")
+#include "local_config.h"
+#endif
+
+// 0 = cam bien tu nen JPEG (mac dinh). 1 = cam bien xuat anh THO (YUV422),
+// ESP32 tu nen bang src/camera/jpeg_yuv — dung khi khong dung duoc khoi JPEG
+// cua cam bien. O che do 1: frame buffer chi toi SVGA nen `capture uxga` bi kep
+// ve SVGA, fps thap hon; doi lai kinh tu dieu khien phoi sang khi dang di.
+#ifndef CAM_SOFT_JPEG
+#define CAM_SOFT_JPEG  0
+#endif
 
 // ----------------------------------------------------------- Chan I2S / nut
 // XIAO ESP32S3 Sense (nhan tren board -> GPIO):

@@ -512,11 +512,11 @@ bool cameraFastShutterOn() { return s_fast; }
 //   doi 8 -> 7 -> 6 -> 5 khi DANG chay: moi nac ~8 s, khong hong khung
 //   chia 4 (0x83): MAT KHUNG HAN (DMA/PSRAM khong theo kip)
 //   🔴 chia 5 dat NGAY LUC KHOI DONG: 30 s khong ra khung nao, roi hong lien
-//      tiep -> lui ve chia 6 van chi 2.2 khung/s. Khong dang tin tren module
-//      nay (da ho chan Y4) — GIU chia 8 cua driver.
-// Muon tang fps that: thay module camera (JPEG cua cam bien, CAM_SOFT_JPEG 0)
-// hoac cho nav init lai camera o CIF (driver tu chia 4 o CIF). Lenh 'x' van de
-// thu; lay khung hong thi tu lui mot nac (rawClockBackoff) de khong mu han.
+//      tiep -> lui ve chia 6 van chi 2.2 khung/s. Khong on dinh — GIU chia 8 cua
+//      driver.
+// Muon tang fps that: dung JPEG cua cam bien (CAM_SOFT_JPEG 0) hoac cho nav
+// init lai camera o CIF (driver tu chia 4 o CIF). Lenh 'x' van de thu; lay khung
+// hong thi tu lui mot nac (rawClockBackoff) de khong mu han.
 static const int RAW_CLKDIV = 7;    // gia tri ghi vao CLKRC[5:0]; chia = +1
 static int s_rawDiv = -1;           // so chia CLKRC dang dat (-1 = chua doc)
 static int s_rawFails = 0;          // so lan lay khung hong LIEN TIEP
