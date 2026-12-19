@@ -14,15 +14,20 @@
 // goi dua ham `send` vao (audio_service noi no voi device_session). Nho vay
 // camera khong phai biet gi ve WebSocket.
 //
-// Chay trong task "live" rieng, ghim core 0. Anh cua luot hoi (photoCapture)
-// van chup duoc trong luc live chay — hai ben tranh nhau qua cameraLock().
+// Hai task: "live" (core 1) chup + nen theo fps; "livetx" (core 0) gui khung
+// MOI NHAT, khung chua kip gui bi khung moi hon de — chup khong bao gio doi
+// mang. Task "live" cung chay ho "viec chen ngang" (liveJobStart) — anh cua
+// luot hoi — de task audio duoc doc mic ngay. Nav dang chay thi bat phoi sang
+// nhanh cua camera_device (khung khong nhoe khi di), dung thi tra AEC.
 // ============================================================================
 #include <Arduino.h>
 #include "esp_camera.h"
 
-// Gui mot anh JPEG. Chan cho toi khi gui xong hoac bo. Tra ve false = khung
-// bi bo (duong len dang ban) — live chup khung moi o nhip sau, khong thu lai.
-typedef bool (*LiveSendFn)(const uint8_t *jpg, size_t len);
+// Gui mot anh JPEG. Chan cho toi khi gui xong hoac bo; `waitMs` la thoi gian
+// toi da khung duoc nam cho duong len. Chi task livetx (va anh `capture`, khi
+// livetx da dung tay) goi — moi luc mot nguoi. Tra ve false = khung bi bo (duong len
+// dang ban) — live chup khung moi o nhip sau, khong thu lai.
+typedef bool (*LiveSendFn)(const uint8_t *jpg, size_t len, unsigned long waitMs);
 
 enum LiveKind : uint8_t { LIVE_NONE, LIVE_OCR, LIVE_NAV };
 
@@ -36,7 +41,15 @@ void liveCam(LiveKind kind, framesize_t fs, int fps, int quality);
 void liveCapture(framesize_t fs);
 
 // Lenh `end`, hoac socket rot: dung gui, tra camera ve HD.
-void liveStop();
+// restoreCamera = false: khong doi che do camera (de khoi chan nguoi goi).
+void liveStop(bool restoreCamera = true);
+
+// Chay mot viec tren task live (truoc moi khung live). Moi luc mot viec; goi
+// khi viec truoc da xong. Khong co task thi chay ngay tren task goi.
+typedef bool (*LiveJobFn)();
+enum LiveJobState : uint8_t { LIVE_JOB_IDLE, LIVE_JOB_BUSY, LIVE_JOB_OK, LIVE_JOB_FAIL };
+void         liveJobStart(LiveJobFn job);
+LiveJobState liveJobState();
 
 // Nguoi dung vua bam nut. OCR live bi luot moi huy (dung gui 0x04 ngay);
 // nav live thi SONG qua luot moi — canh bao vat can van phai den.

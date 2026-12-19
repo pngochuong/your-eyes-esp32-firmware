@@ -15,8 +15,8 @@
 // STA_DISCONNECTED cua driver, phai bat rieng moi thay.
 static volatile int g_lastReason = 0;
 
-// Wi-Fi dang dung: chi lay tu hai hang WIFI_SSID / WIFI_PASSWORD o file .ino
-// (khong con NVS, khong con cong cau hinh).
+// Wi-Fi dang dung: chi lay tu WIFI_SSID / WIFI_PASSWORD (secrets.h), khong
+// luu NVS, khong co cong cau hinh.
 #define WIFI_SSID_MAX  32
 #define WIFI_PASS_MAX  64
 static char s_ssid[WIFI_SSID_MAX + 1];
@@ -323,16 +323,11 @@ static bool beginAndWait(unsigned long timeoutMs) {
   return true;
 }
 
-void wifiBeginCurrent() {
-  if (!s_ssid[0]) return;
-  WiFi.begin(s_ssid, s_pass);
-}
-
 // =====================================================
 // Ket noi Wi-Fi. Tra ve true neu vao duoc mang.
 // =====================================================
 bool wifiConnect(unsigned long timeoutMs) {
-  // Ten mang bien dich san o file .ino la nguon duy nhat.
+  // Ten mang bien dich san tu secrets.h la nguon duy nhat.
   strlcpy(s_ssid, WIFI_SSID, sizeof(s_ssid));
   strlcpy(s_pass, WIFI_PASSWORD, sizeof(s_pass));
 

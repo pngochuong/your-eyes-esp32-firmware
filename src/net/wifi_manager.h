@@ -6,20 +6,15 @@
 // ============================================================================
 #include <Arduino.h>
 
-// Ten mang va mat khau. Dinh nghia o dau sketch chinh
-// (your-eyes-esp32-firmware.ino) — sua o do, khong sua
-// o day. De extern nen doi mang chi phai bien dich lai sketch, khong dung toi
-// cac khoi khac.
+// Ten mang va mat khau. Gia tri o secrets.h, dinh nghia trong sketch chinh
+// (your-eyes-esp32-firmware.ino). De extern nen doi mang khong dung toi cac
+// khoi khac.
 extern const char* WIFI_SSID;
 extern const char* WIFI_PASSWORD;
 
 // Noi vao mang bang hai bien tren. Tra ve true neu vao duoc, false neu het
 // thoi gian cho. In day du dia chi IPv4 va IPv6 de con chan doan.
 bool wifiConnect(unsigned long timeoutMs);
-
-// Goi WiFi.begin() voi mang dang dung (da luu hoac mac dinh) roi tra ve NGAY,
-// khong cho. Danh cho cong cau hinh thu noi lai trong luc dang phat AP.
-void wifiBeginCurrent();
 
 // Kiem tra duong mang theo tung chang: WiFi -> DNS -> TCP/TLS toi API_HOST.
 // Khong chup, khong thu, khong gui — chi de biet hong o chang nao. Neu chua

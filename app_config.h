@@ -13,10 +13,8 @@
 #include <Arduino.h>
 
 // ---------------------------------------------------------------------- WiFi
-// Ten mang va mat khau KHONG nam o day nua — chung o ngay dau sketch chinh
-// (your-eyes-esp32-firmware.ino),
-// la file dau tien mo len khi nap chuong trinh. Doi mang la viec lam thuong
-// xuyen nhat, khong nen bat nguoi dung phai lan sang file khac.
+// Ten mang va mat khau KHONG nam o day: chung o secrets.h (khong commit, chep
+// tu secrets.example.h), sketch chinh doc vao WIFI_SSID / WIFI_PASSWORD.
 // Khai bao dung o src/net/wifi_manager.h.
 
 // ------------------------------------------------------------------ Server
@@ -56,7 +54,7 @@
 #define DEVICE_ID   "glasses-123"
 
 // Khai trong `hello.fw` (server chi ghi log). Tang khi doi giao thuc.
-#define FW_VERSION  "2.1.0"
+#define FW_VERSION  "2.2.0"   // 2.2.0: hello.camera, urgent_audio (0x05)
 
 // 🔴 Bat tay TLS THANH CONG da do duoc: 1321, 3212, 3321, **5117** ms. Dat tran
 // 5 giay la loai oan chinh cai duong dang chay duoc — da xay ra mot lan.
@@ -90,6 +88,18 @@ static const int NET_HANDSHAKE_S = 15;
 // sang se mat nhieu thoi gian thuc hon. Voi thiet bi doc chu khi dung yen thi
 // khong dang ke; anh sach quan trong hon vai khung hinh moi giay.
 #define CAM_XCLK_HZ  20000000
+
+// 1 = camera xuat anh THO (YUV422), ESP32 tu nen JPEG. 0 = cam bien tu nen JPEG.
+//
+// 🔴 Bat vi phan cung: do 2026-12-16, chan du lieu Y4 (GPIO18) bi HO — keo len
+// doc 100%, keo xuong doc 0%, khong co canh nao; 7 chan con lai binh thuong.
+// O che do JPEG mat mot bit la hong ca file (marker 0xFF sai) -> 0 khung, du
+// cam bien van doc duoc PID. Anh tho chi mat bit 2 cua moi byte (lech <= 4/255)
+// nen van dung duoc.
+// Gia phai tra: nen bang CPU (src/camera/jpeg_yuv; frame2jpg cu ton QVGA ~80 ms,
+// SVGA ~510 ms); frame buffer chi cap toi SVGA (anh tho UXGA 3.8 MB/khung) nen
+// `capture uxga` bi kep ve SVGA. Thay module camera xong thi dat lai 0.
+#define CAM_SOFT_JPEG  1
 
 // ----------------------------------------------------------- Chan I2S / nut
 // XIAO ESP32S3 Sense (nhan tren board -> GPIO):

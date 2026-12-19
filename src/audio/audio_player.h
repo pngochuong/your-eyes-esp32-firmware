@@ -20,10 +20,11 @@
 typedef bool (*PlayerStopFn)();
 
 // Goi khi da phat het audio cua mot `reply` (toi `reply_end`, hoac het cue voi
-// reply khong co audio). `firstAudioMs` = luc mau dau tien cua reply do ra loa.
+// reply khong co audio). `firstAudioMs` = luc mau dau tien cua reply do ra loa
+// (0 = chua kip ra loa). `aborted` = bi cat giua chung (nguoi dung bam nut).
 // Chay TRONG task audio.
 typedef void (*PlayerPlayedFn)(const char *turn, unsigned long firstByteMs,
-                               unsigned long firstAudioMs);
+                               unsigned long firstAudioMs, bool aborted);
 
 void playerSetPlayedHandler(PlayerPlayedFn fn);
 

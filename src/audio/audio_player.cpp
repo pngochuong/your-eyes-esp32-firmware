@@ -166,9 +166,16 @@ static void markAudio() {
   if (s_turn[0] && !s_firstAudio) s_firstAudio = millis();
 }
 
-static void reportPlayed(unsigned long firstByteMs) {
+// 🔴 Tu 09/12 server dung `played` lam BIEN NHAN (spec muc 0.1, 17.3): doc tin
+// nhan nhieu dong / bao tin den thi chi gui dong sau khi kinh bao `played` cua
+// dong truoc. Thieu `played` = server cho (do dai cau + 10 s) roi bo phan con
+// lai. Nen reply CO audio thi luon bao, ke ca khi chua kip ra loa; bi cat giua
+// chung thi bao `aborted` de server ngung doc (va khong danh dau tin da doc).
+static void reportPlayed(unsigned long firstByteMs, bool aborted = false) {
   if (!s_turn[0]) return;
-  if (s_firstAudio && s_onPlayed) s_onPlayed(s_turn, firstByteMs, s_firstAudio);
+  bool hadAudio = !s_cueOnly;
+  if (s_onPlayed && (s_firstAudio || hadAudio || aborted))
+    s_onPlayed(s_turn, firstByteMs, s_firstAudio, aborted);
   s_turn[0] = 0;
   s_cueOnly = false;
 }
@@ -221,6 +228,22 @@ static bool playClip(const char *id, PlayerStopFn stop) {
   return true;
 }
 
+// Phat clip khan tho (0x05) tu RAM. 0 = xong, 1 = nut bam cat, 2 = co clip
+// khan moi hon (spec: clip moi thay clip dang phat).
+static int playRawClip(const uint8_t *data, size_t len, PlayerStopFn stop) {
+  endSegment();
+  int16_t pcm[ADPCM_BLOCK_SAMPLES];
+  for (size_t off = 0; off < len; off += ADPCM_BLOCK_BYTES) {
+    if (stop && stop())         { s_pendN = 0; s_segOpen = false; return 1; }
+    if (pqUrgentClipPending())  { s_pendN = 0; s_segOpen = false; return 2; }
+    size_t blk = len - off < ADPCM_BLOCK_BYTES ? len - off : ADPCM_BLOCK_BYTES;
+    size_t n   = adpcmDecodeBlock(data + off, blk, pcm, ADPCM_BLOCK_SAMPLES);
+    if (n) emit(pcm, n);
+  }
+  endSegment();
+  return 0;
+}
+
 // ============================================================================
 bool playerPump(PlayerStopFn stop) {
   if (!pqReady()) return false;
@@ -238,9 +261,21 @@ bool playerPump(PlayerStopFn stop) {
       // Bo khoi dang giu, khong vuot: nguoi dung vua bam la muon IM ngay.
       s_pendN = 0;
       s_segOpen = false;
-      s_turn[0] = 0;
+      reportPlayed(0, true);
       closeOut();
       return true;
+    }
+
+    // ---- 0. clip khan tho 0x05 (canh bao vat can): truoc ca clip khan flash
+    const uint8_t *clip;
+    size_t         clipLen;
+    if (pqTakeUrgentClip(&clip, &clipLen)) {
+      int r = playRawClip(clip, clipLen, stop);
+      // Nut bam cat ngang: giu clip, phat lai sau khi nha (spec 17/12 muc 3).
+      if (r == 1) pqUrgentClipReplay();
+      if (r == 0) armPreroll(PREROLL_DEFAULT_MS);
+      tLast = millis();
+      continue;                                // r == 1: vong sau bat stop()
     }
 
     // ---- 1. clip khan: cat ngang moi thu
@@ -319,7 +354,9 @@ bool playerPump(PlayerStopFn stop) {
     bool replyOpen = s_turn[0] && !s_cueOnly &&
                      millis() - tLast < REPLY_AUDIO_WAIT_MS;
     if (!s_pendN && pqEmpty() && !replyOpen && millis() - tLast > IDLE_EXIT_MS) {
-      if (s_cueOnly) reportPlayed(s_replyAt);
+      // Reply co audio ma reply_end khong toi trong REPLY_AUDIO_WAIT_MS: van bao
+      // `played` — server dang cho bien nhan nay moi gui cau ke.
+      if (s_turn[0]) reportPlayed(s_cueOnly ? s_replyAt : 0);
       closeOut();
       Serial.printf("Phat xong (dinh PCM %d)\n", (int)scond.peak);
       return false;
@@ -354,7 +391,7 @@ void playerCallBegin() {
   scondReset();
   s_callPre    = true;
   s_callSilent = true;
-  // 🔴 Moi DAY DMA truoc (CLAUDE.md muc 5: DMA TX lo lung o muc can la re).
+  // 🔴 Moi DAY DMA truoc (docs/ENGINEERING_NOTES.md: DMA TX lo lung o muc can la re).
   // Sau do moi vong ghi dung mot khoi bang dung mot khoi mic doc ra, nen DMA
   // dung yen o muc day — doi lai loa tre ~240 ms co dinh.
   i2sWriteSilence(300);

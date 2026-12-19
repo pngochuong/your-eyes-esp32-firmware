@@ -40,4 +40,13 @@ bool startAudio();
 // Goi tu consolePoll(), tuc dang o trong task "audio".
 void audioSimulatePress(unsigned long holdMs);
 
+// Dua mot khung `hazard` gia vao DUNG duong cua khung that (chon clip -> hang
+// khan -> playerPump). De thu tai ban khi server chua bat nav.
+void audioSimulateHazard(int level, const char *dir, const char *kind);
+
+// Gia lap hai khung 0x05 lien tiep bang clip cue trong flash, bom tung mieng
+// 1 KB qua DUNG handler cua khung that. Chay tren task audio nen clip sau DE
+// clip truoc chua kip phat: chi nghe `stop_now` (spec 17/12 muc 3).
+void audioSimulateUrgentClip();
+
 #endif  // AUDIO_SERVICE_H

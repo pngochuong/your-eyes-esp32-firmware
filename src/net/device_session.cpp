@@ -14,7 +14,10 @@
 // ============================================================================
 static const unsigned long PING_MS       = 25000;   // muc 1, buoc 5
 static const unsigned long HELLO_OK_MS   = 10000;   // server dong 4400 sau 10 s
-static const unsigned long LIVE_TURN_GAP_MS = 2000; // luot dang day: toi da 1 khung live / 2 s
+// Luot dang day thi live chi chen khi tieng da theo kip (con ket < nguong) va
+// cach khung truoc it nhat GAP — xem cho dung o vong gui.
+static const unsigned long LIVE_TURN_GAP_MS     = 250;
+static const size_t        LIVE_TURN_AUDIO_LAG  = 2048;   // ~0.25 s tieng ADPCM
 // Khong nhan duoc gi (ke ca pong) bay lau thi coi socket la chet. Ping 25 s
 // nen binh thuong luon co pong trong 25 s; 70 s la ba nhip ping truot.
 static const unsigned long DEAD_MS       = 70000;
@@ -55,6 +58,8 @@ static volatile bool     g_kick = false;
 static TaskHandle_t      g_task = nullptr;
 
 static char          g_device[32];
+static char          g_camSensor[12] = "";
+static char          g_camMax[8]     = "";
 static char          g_session[32]   = "";
 static int           g_srvCue        = -1;
 static uint16_t      g_lastClose     = 0;
@@ -275,13 +280,14 @@ bool sessionTurnEnd(const char *turn, unsigned long tReleaseMs) {
   return enqueue(m);
 }
 
-void sessionPlayed(const char *turn, unsigned long firstByteMs, unsigned long firstAudioMs) {
+void sessionPlayed(const char *turn, unsigned long firstByteMs, unsigned long firstAudioMs,
+                   bool aborted) {
   if (g_st != SS_READY) return;
-  char t[64], j[200];
+  char t[64], j[220];
   jEsc(t, sizeof(t), turn);
   snprintf(j, sizeof(j),
-           "{\"t\":\"played\",\"turn\":\"%s\",\"first_byte_ms\":%lu,\"first_audio_ms\":%lu}",
-           t, firstByteMs, firstAudioMs);
+           "{\"t\":\"played\",\"turn\":\"%s\",\"first_byte_ms\":%lu,\"first_audio_ms\":%lu%s}",
+           t, firstByteMs, firstAudioMs, aborted ? ",\"aborted\":true" : "");
   enqueueText(j);
 }
 
@@ -371,7 +377,7 @@ static void onText(const char *j) {
                   g_session, g_srvCue, cueVersion(), (int)jNum(j, "ping_s", 25));
     if (g_srvCue > cueVersion())
       Serial.println("  Bo cue cua kinh CU hon server: server se doc cue thanh tieng. "
-                     "Chep assets/cues moi vao cues/ roi chay tools/gen_cue_clips.py.");
+                     "Chep bo cue moi cua server vao assets/cues/ roi chay tools/gen_cue_clips.py.");
     if (H.onReady) H.onReady();
     return;
   }
@@ -431,25 +437,31 @@ static void onText(const char *j) {
   if (!strcmp(t, "cue")) {
     char id[24];
     jStr(j, "id", id, sizeof(id));
+    Serial.printf("<< cue %s\n", id);
     if (H.onCue) H.onCue(id);
     return;
   }
 
   if (!strcmp(t, "cam")) {
-    char size[12];
+    char size[12], mode[8];
     jStr(j, "size", size, sizeof(size));
-    if (H.onCam) H.onCam(size, (int)jNum(j, "fps", 5), (int)jNum(j, "quality", 12));
+    jStr(j, "mode", mode, sizeof(mode));
+    Serial.printf("<< cam %s %d fps q%d mode=%s\n", size, (int)jNum(j, "fps", 5),
+                  (int)jNum(j, "quality", 12), mode[0] ? mode : "-");
+    if (H.onCam) H.onCam(size, (int)jNum(j, "fps", 5), (int)jNum(j, "quality", 12), mode);
     return;
   }
 
   if (!strcmp(t, "capture")) {
     char size[12];
     jStr(j, "size", size, sizeof(size));
+    Serial.printf("<< capture %s\n", size);
     if (H.onCapture) H.onCapture(size);
     return;
   }
 
   if (!strcmp(t, "end")) {
+    Serial.println("<< end (tat live)");
     if (H.onLiveEnd) H.onLiveEnd();
     return;
   }
@@ -501,10 +513,12 @@ static void onPiece(const WsPiece &p) {
     if (n == 0) return;
     g_binType = d[0];
     d++; n--;
-    if (g_binType != 0x02)
+    if (g_binType != 0x02 && !(g_binType == 0x05 && H.onUrgentAudio))
       Serial.printf("Khung binary loai la 0x%02X — bo\n", g_binType);
   }
   if (g_binType == 0x02 && n && H.onAudio) H.onAudio(d, n);
+  // 0x05 phai bao ca mieng rong cuoi (last) de nguoi nhan chot clip.
+  else if (g_binType == 0x05 && H.onUrgentAudio) H.onUrgentAudio(d, n, p.first, p.last);
 }
 
 // ============================================================================
@@ -594,12 +608,19 @@ static void connectOnce() {
   jEsc(tok, sizeof(tok), token);
   int rssi = WiFi.RSSI();
   if (rssi < -127 || rssi > 0) rssi = -127;
+  // `camera` (spec 17/12): chi khai khi biet ca hai truong — thieu thi server
+  // coi la ov2640/uxga nhu kinh cu.
+  char cam[64] = "";
+  if (g_camSensor[0] && g_camMax[0])
+    snprintf(cam, sizeof(cam), ",\"camera\":{\"sensor\":\"%s\",\"max\":\"%s\"}",
+             g_camSensor, g_camMax);
   snprintf(j, sizeof(j),
            "{\"t\":\"hello\",\"device\":\"%s\",\"token\":\"%s\",\"cue_version\":%d,"
            "\"fw\":\"" FW_VERSION "\",\"accept\":\"ima_adpcm\","
-           "\"uptime_ms\":%lu,\"reset_reason\":%d,\"rssi\":%d}",
+           "\"uptime_ms\":%lu,\"reset_reason\":%d,\"rssi\":%d%s%s}",
            g_device, tok, cueVersion(),
-           (unsigned long)millis(), (int)esp_reset_reason(), rssi);
+           (unsigned long)millis(), (int)esp_reset_reason(), rssi, cam,
+           H.onUrgentAudio ? ",\"urgent_audio\":true" : "");
   size_t tokLen = strlen(token);
   memset(token, 0, sizeof(token));
   bool ok = sendText(j);
@@ -610,8 +631,10 @@ static void connectOnce() {
     onClosed(1006, false);
     return;
   }
-  Serial.printf("Da gui hello (device %s, token %u ky tu, cue_version %d)\n",
-                g_device, (unsigned)tokLen, cueVersion());
+  Serial.printf("Da gui hello (device %s, token %u ky tu, cue_version %d, camera %s/%s, urgent_audio %s)\n",
+                g_device, (unsigned)tokLen, cueVersion(),
+                g_camSensor[0] ? g_camSensor : "-", g_camMax[0] ? g_camMax : "-",
+                H.onUrgentAudio ? "co" : "khong");
   g_st = SS_WAIT_HELLO;
   g_tHello = millis();
 }
@@ -671,6 +694,28 @@ static void pumpMic() {
   g_micSending = false;
 }
 
+// Gui mot muc trong hang gui.
+static void sendOut(const OutMsg &m) {
+  if (m.kind == OM_TEXT) {
+    sendText(m.text);
+  } else if (m.kind == OM_TURN_END) {
+    if (sendText(m.text))
+      Serial.printf("WS: turn_end day sau nha %lu ms\n", g_lastTx - m.releaseAt);
+  } else if (m.kind == OM_IMAGE) {
+    unsigned long t = millis();
+    if (wsSendTyped(0x01, m.ptr, m.len)) {
+      g_lastTx = millis();
+      Serial.printf("Day xong anh %u KB trong %lu ms\n",
+                    (unsigned)(m.len / 1024), millis() - t);
+    }
+    g_imgDone = g_imgDone + 1;
+  } else if (m.kind == OM_AUDIO) {
+    g_audSent   = 0;
+    g_audDoneSeen = false;
+    g_streaming = true;
+  }
+}
+
 static void sessTask(void *) {
   for (;;) {
     // ---- khong co mang: dung yen, socket (neu con) coi nhu chet
@@ -715,31 +760,17 @@ static void sessTask(void *) {
     }
 
     if (g_st == SS_READY) {
-      // ---- ghi: dung thu tu trong hang. Dang day tieng thi chua lay khung sau
-      // (turn_end phai di SAU khoi tieng cuoi).
+      // ---- ghi: dung thu tu trong hang. Dang day tieng thi chi cho anh va tin
+      // text chen giua (turn_end phai di SAU khoi tieng cuoi).
       if (g_streaming && pumpAudio()) g_streaming = false;
-      if (!g_streaming && wsIsOpen()) {
+      if (wsIsOpen()) {
         OutMsg m;
-        if (xQueueReceive(g_q, &m, 0) == pdTRUE) {
-          if (m.kind == OM_TEXT) {
-            sendText(m.text);
-          } else if (m.kind == OM_TURN_END) {
-            if (sendText(m.text))
-              Serial.printf("WS: turn_end day sau nha %lu ms\n", g_lastTx - m.releaseAt);
-          } else if (m.kind == OM_IMAGE) {
-            unsigned long t = millis();
-            if (wsSendTyped(0x01, m.ptr, m.len)) {
-              g_lastTx = millis();
-              Serial.printf("Day xong anh %u KB trong %lu ms\n",
-                            (unsigned)(m.len / 1024), millis() - t);
-            }
-            g_imgDone = g_imgDone + 1;
-          } else if (m.kind == OM_AUDIO) {
-            g_audSent   = 0;
-            g_audDoneSeen = false;
-            g_streaming = true;
-          }
-        }
+        // 🔴 Anh duoc chup song song voi thu am nen xep hang SAU luong tieng.
+        // Khong cho chen thi anh chi di khi da nha nut.
+        bool take = !g_streaming ||
+                    (xQueuePeek(g_q, &m, 0) == pdTRUE &&
+                     (m.kind == OM_IMAGE || m.kind == OM_TEXT));
+        if (take && xQueueReceive(g_q, &m, 0) == pdTRUE) sendOut(m);
       }
 
       // ---- khung live: xen vao giua cac khung cua luot, khong doi luot xong.
@@ -748,14 +779,22 @@ static void sessTask(void *) {
       // mieng tieng ~1 KB -> live an het duong len, tieng cua luot bam-khong-noi
       // ket 25 KB suot 21 s, reply toi muon bi bo la "luot cu" (lenh dung nav
       // mat tac dung), luot sau phai doi 2.5 s moi duoc thu -> mat ca cau noi.
-      // Luot dang ban thi chi cho mot khung moi LIVE_TURN_GAP_MS: nav van con
-      // nhin (hazard co toi cung phai doi nha nut moi phat), luot di truoc.
+      // 🔴 Nhung cung KHONG duoc chan cung 1 khung / 2 s nhu ban sua dau
+      // (2026-12-16): nav gan nhu mu dung luc nguoi dung vua di vua hoi. Tieng
+      // ADPCM chi ~8 KB/s, nen luat la THEO BYTE: luot dang ban thi live chi
+      // chen khi hang gui trong (anh luot, turn_end di truoc), tieng con ket
+      // duoi LIVE_TURN_AUDIO_LAG va cach khung truoc >= LIVE_TURN_GAP_MS. Duong
+      // len cham thi tieng ket lai -> live tu nhuong; duong nhanh thi nav giu
+      // gan du fps. Tieng cua luot van luon di truoc.
       bool turnBusy = g_streaming || uxQueueMessagesWaiting(g_q) > 0 ||
                       g_imgQueued != g_imgDone;
+      size_t audLag = g_streaming && g_audFill > g_audSent ? g_audFill - g_audSent : 0;
+      bool turnRoom = uxQueueMessagesWaiting(g_q) == 0 && g_imgQueued == g_imgDone &&
+                      audLag < LIVE_TURN_AUDIO_LAG;
       static unsigned long lastLiveTx = 0;
       portENTER_CRITICAL(&g_liveMux);
       bool haveLive = (g_liveSt == 1) &&
-                      (!turnBusy || millis() - lastLiveTx >= LIVE_TURN_GAP_MS);
+                      (!turnBusy || (turnRoom && millis() - lastLiveTx >= LIVE_TURN_GAP_MS));
       if (haveLive) g_liveSt = 2;
       portEXIT_CRITICAL(&g_liveMux);
       if (haveLive) {
@@ -793,6 +832,11 @@ static void sessTask(void *) {
 }
 
 // ============================================================================
+void sessionSetCamera(const char *sensor, const char *maxSize) {
+  strncpy(g_camSensor, sensor ? sensor : "", sizeof(g_camSensor) - 1);
+  strncpy(g_camMax, maxSize ? maxSize : "", sizeof(g_camMax) - 1);
+}
+
 void sessionBegin(const SessionHandlers &h) {
   H = h;
   uint64_t mac = ESP.getEfuseMac();

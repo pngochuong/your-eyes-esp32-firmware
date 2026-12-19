@@ -1,9 +1,13 @@
 #include "play_queue.h"
 
+#include <esp_heap_caps.h>
+
 // Moc va clip khan deu nho va thua thot — vai cai mot cau. 24 moc chua duoc
 // ca chuc cau result-* xep hang ma van chi ~2 KB RAM.
 static const uint8_t EV_CAP = 24;
-static const uint8_t URG_CAP = 8;
+// 12 = bon canh bao muc 3 (3 clip moi cai) — du cho hazard don lai luc dang
+// giu nut, phat sau khi nha.
+static const uint8_t URG_CAP = 12;
 
 static uint8_t *s_ring = nullptr;
 static size_t   s_cap  = 0;
@@ -25,12 +29,90 @@ static uint8_t s_urgHead = 0, s_urgLen = 0;
 // Mot khoa cho tat ca: moi doan giu khoa chi vai chuc lenh, khong ghi I/O.
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
+// Clip khan tho (0x05). Spec: <= 24 KB (~2 s); du ra mot chut cho khoi cuoi.
+// Clip dai hon bi cat o tran — van keu duoc phan dau (bip + loi canh bao).
+static const size_t CLIP_CAP = 26 * 1024;
+static uint8_t *s_clip[3]    = {nullptr, nullptr, nullptr};
+static size_t   s_clipLen[3] = {0, 0, 0};
+static int      s_clipW      = -1;    // dang nhan (chi task mang)
+static int      s_clipReady  = -1;    // cho phat
+static int      s_clipPlay   = -1;    // task audio dang phat
+static bool     s_clipOver   = false; // clip dang nhan da cham tran
+
 void pqBegin(uint8_t *ring, size_t cap) {
   s_ring = ring;
   s_cap  = cap;
   s_wpos = 0;
   s_rpos = 0;
   s_evLen = s_urgLen = 0;
+  // Xin mot lan, chi PSRAM (78 KB lui ve RAM noi la giet TLS). Thieu thi 0x05
+  // bi bo — in ra de biet, khong chan khoi dong.
+  for (int i = 0; i < 3; i++) {
+    if (!s_clip[i])
+      s_clip[i] = (uint8_t *)heap_caps_malloc(CLIP_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_clip[i]) Serial.println("Khong du PSRAM cho clip khan 0x05");
+  }
+}
+
+void pqUrgentClipBegin() {
+  int w = -1;
+  portENTER_CRITICAL(&s_mux);
+  for (int i = 0; i < 3; i++)
+    if (i != s_clipReady && i != s_clipPlay && s_clip[i]) { w = i; break; }
+  portEXIT_CRITICAL(&s_mux);
+  s_clipW = w;
+  s_clipOver = false;
+  if (w >= 0) s_clipLen[w] = 0;
+}
+
+void pqUrgentClipAppend(const uint8_t *p, size_t n) {
+  int w = s_clipW;
+  if (w < 0 || !n) return;
+  size_t room = CLIP_CAP - s_clipLen[w];
+  if (n > room) { n = room; s_clipOver = true; }
+  memcpy(s_clip[w] + s_clipLen[w], p, n);
+  s_clipLen[w] += n;
+}
+
+void pqUrgentClipCommit() {
+  int w = s_clipW;
+  s_clipW = -1;
+  if (w < 0) { Serial.println("Clip khan 0x05: khong co bo dem — bo"); return; }
+  if (s_clipOver) Serial.printf("Clip khan 0x05 qua %u B — cat o tran\n", (unsigned)CLIP_CAP);
+  if (!s_clipLen[w]) return;
+  portENTER_CRITICAL(&s_mux);
+  s_clipReady = w;              // clip cu chua phat (neu co) bi de
+  portEXIT_CRITICAL(&s_mux);
+}
+
+bool pqTakeUrgentClip(const uint8_t **data, size_t *len) {
+  bool got = false;
+  portENTER_CRITICAL(&s_mux);
+  if (s_clipReady >= 0) {
+    s_clipPlay  = s_clipReady;
+    s_clipReady = -1;
+    *data = s_clip[s_clipPlay];
+    *len  = s_clipLen[s_clipPlay];
+    got = true;
+  } else {
+    s_clipPlay = -1;            // lan Take truoc da phat xong
+  }
+  portEXIT_CRITICAL(&s_mux);
+  return got;
+}
+
+void pqUrgentClipReplay() {
+  portENTER_CRITICAL(&s_mux);
+  if (s_clipReady < 0 && s_clipPlay >= 0) s_clipReady = s_clipPlay;
+  s_clipPlay = -1;
+  portEXIT_CRITICAL(&s_mux);
+}
+
+bool pqUrgentClipPending() {
+  portENTER_CRITICAL(&s_mux);
+  bool p = s_clipReady >= 0;
+  portEXIT_CRITICAL(&s_mux);
+  return p;
 }
 
 bool pqReady() { return s_ring != nullptr; }
@@ -76,16 +158,26 @@ bool pqPushEvent(PqEvent e) {
   return ok;
 }
 
-void pqUrgent(const char *cueId) {
-  if (!cueId || !*cueId) return;
+bool pqUrgentGroup(const char *const *ids, int n) {
+  if (!ids || n <= 0) return true;
+  bool ok;
   portENTER_CRITICAL(&s_mux);
-  if (s_urgLen < URG_CAP) {
-    char *d = s_urg[(s_urgHead + s_urgLen) % URG_CAP];
-    strncpy(d, cueId, sizeof(s_urg[0]) - 1);
-    d[sizeof(s_urg[0]) - 1] = 0;
-    s_urgLen++;
+  ok = s_urgLen + n <= URG_CAP;
+  if (ok) {
+    for (int i = 0; i < n; i++) {
+      char *d = s_urg[(s_urgHead + s_urgLen) % URG_CAP];
+      strncpy(d, ids[i] ? ids[i] : "", sizeof(s_urg[0]) - 1);
+      d[sizeof(s_urg[0]) - 1] = 0;
+      s_urgLen++;
+    }
   }
   portEXIT_CRITICAL(&s_mux);
+  return ok;
+}
+
+void pqUrgent(const char *cueId) {
+  if (!cueId || !*cueId) return;
+  pqUrgentGroup(&cueId, 1);
 }
 
 size_t pqAvail() {
@@ -167,7 +259,7 @@ void pqFlush() {
 
 bool pqEmpty() {
   portENTER_CRITICAL(&s_mux);
-  bool empty = (s_wpos == s_rpos) && s_evLen == 0 && s_urgLen == 0;
+  bool empty = (s_wpos == s_rpos) && s_evLen == 0 && s_urgLen == 0 && s_clipReady < 0;
   portEXIT_CRITICAL(&s_mux);
   return empty;
 }

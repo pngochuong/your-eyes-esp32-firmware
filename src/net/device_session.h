@@ -11,7 +11,7 @@
 //     dong 4000 (phien moi thay the) / 4401 (sai token) thi KHONG tu mo lai;
 //   - cat khung server gui thanh su kien roi goi cac ham trong SessionHandlers;
 //   - xep hang moi thu kinh gui len, gui DUNG thu tu:
-//       turn_start -> 0x01 anh -> 0x03 tieng (theo luong) -> turn_end
+//       turn_start -> 0x03 tieng (theo luong), 0x01 anh chen giua -> turn_end
 //   - cuoc goi (muc 16): bao `call_state`, gui `call_answer`/`call_hangup`,
 //     day mic 0x05 tu mot vong tron — xen vao giua moi thu khac.
 //
@@ -38,10 +38,15 @@ struct SessionHandlers {
   void (*onDown)();                                     // socket vua rot
   void (*onReply)(const SessionReply &r);
   void (*onAudio)(const uint8_t *p, size_t n);          // payload 0x02, tung mieng
+  // Payload 0x05 (clip canh bao khan, spec 17/12 muc 3), tung mieng. first =
+  // mieng dau cua clip, last = clip da tron. Co handler nay thi hello khai
+  // "urgent_audio":true.
+  void (*onUrgentAudio)(const uint8_t *p, size_t n, bool first, bool last);
   void (*onReplyEnd)(const char *turn);
   void (*onHazard)(int level, const char *dir, const char *kind);
   void (*onCue)(const char *id);                        // khung `cue` cua live
-  void (*onCam)(const char *size, int fps, int quality);
+  void (*onCam)(const char *size, int fps, int quality,
+                const char *mode);                      // "nav" / "ocr" / ""
   void (*onCapture)(const char *size);
   void (*onLiveEnd)();
   void (*onError)(const char *code);
@@ -59,6 +64,11 @@ struct SessionHandlers {
 // lon nhat chi con 31-35 KB — bat tay chi thanh cong luc RAM con thoang. Phien
 // WS duoc GIU suot, nen lan bat tay dat gia nay chi tra mot lan.
 void sessionBegin(const SessionHandlers &h);
+
+// Nang luc camera khai trong `hello` (spec 17/12 muc 1). Goi TRUOC
+// sessionBegin(); chuoi rong thi khong khai (server coi la ov2640/uxga).
+// Session chi chep chuoi, khong biet gi ve camera.
+void sessionSetCamera(const char *sensor, const char *maxSize);
 
 // Da nhan hello_ok, gui duoc turn_start.
 bool sessionReady();
@@ -89,7 +99,7 @@ void sessionAudioPush(size_t totalBytes, bool done);
 
 bool sessionTurnEnd(const char *turn, unsigned long tReleaseMs);
 void sessionPlayed(const char *turn, unsigned long firstByteMs,
-                   unsigned long firstAudioMs);
+                   unsigned long firstAudioMs, bool aborted = false);
 void sessionCancel();
 
 // ---- cuoc goi (muc 16)

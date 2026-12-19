@@ -19,7 +19,13 @@
 //
 // Sao JPEG ra PSRAM roi TRA frame buffer ngay. Giu fb trong suot qua trinh
 // thu + upload (vai giay) se lam nghen stream vi camera chi co 2 fb.
+// CAM_SOFT_JPEG: moi khung ton ~510 ms nen o SVGA — loat 3 khung la 1.5 s tre
+// tren anh luot hoi, ma do net theo co JPEG cung khong so duoc. Chup 1 khung.
+#if CAM_SOFT_JPEG
+#define CAPTURE_TRIES  1
+#else
 #define CAPTURE_TRIES  3        // khung moi loat
+#endif
 #define CAPTURE_GAP_MS 60       // cho camera kip sinh khung moi
 
 // Nguong do net coi la "dat". Cham nguong nay la dung ngay, khong thu tiep.
@@ -103,6 +109,8 @@ float photoMeasureSharpness(const uint8_t *buf, size_t len, int w, int h) {
 
   double px   = (double)sw * sh;
   double mean = (double)sum / px;
+  // Kenh luc 6 bit -> thang 0-255, de so voi so do sang cua server.
+  Serial.printf("Do sang = %.0f/255\n", mean * 255.0 / 63.0);
   if (mean < 1.0) return 0.0f;
   return (float)((double)grad / px / mean * 100.0);
 }
@@ -119,7 +127,7 @@ static uint8_t *burstBest(size_t *outLen, uint16_t *outW, uint16_t *outH,
   // Khung hong ngay sau luc live doi do phan giai da duoc cameraSetMode() bo
   // san — xem ghi chu o do.
   for (int i = 1; i <= CAPTURE_TRIES; i++) {
-    camera_fb_t *fb = esp_camera_fb_get();
+    camera_fb_t *fb = cameraGrab();
     if (!fb) {
       Serial.printf("    khung %d: khong lay duoc\n", i);
       vTaskDelay(CAPTURE_GAP_MS / portTICK_PERIOD_MS);
@@ -127,7 +135,7 @@ static uint8_t *burstBest(size_t *outLen, uint16_t *outW, uint16_t *outH,
     }
     if (fb->format != PIXFORMAT_JPEG) {
       Serial.println("Camera khong o che do JPEG");
-      esp_camera_fb_return(fb);
+      cameraRelease(fb);
       if (bestBuf) free(bestBuf);
       return NULL;
     }
@@ -148,7 +156,7 @@ static uint8_t *burstBest(size_t *outLen, uint16_t *outW, uint16_t *outH,
       }
     }
 
-    esp_camera_fb_return(fb);
+    cameraRelease(fb);
     if (i < CAPTURE_TRIES) vTaskDelay(CAPTURE_GAP_MS / portTICK_PERIOD_MS);
   }
 
@@ -180,6 +188,7 @@ bool photoCapture() {
   // khung ke tiep.
   cameraLock();
   cameraUseDefault();
+  cameraSettle();
 
   flashLed(true);
 #if FLASH_LED_PIN >= 0

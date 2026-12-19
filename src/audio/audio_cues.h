@@ -8,7 +8,7 @@
 // biet server, khong quyet dinh khi nao keu — audio_service goi no dung luc.
 // Phat clip (qua duong nan tieng chung) la viec cua audio_player.
 //
-// Clip la bo cua SERVER (assets/cues/ ben repo server, chep sang cues/ o day),
+// Clip la bo cua SERVER (assets/cues/ ben repo server, chep sang assets/cues/ o day),
 // sinh thanh mang C bang tools/gen_cue_clips.py. Kinh khai CUE_VERSION trong
 // `hello`; server thay so nay khop thi chi gui ma cue (`reply.cues`, khung
 // `cue`, `hazard`) thay vi doc thanh tieng qua mang — clip phat ngay, khong

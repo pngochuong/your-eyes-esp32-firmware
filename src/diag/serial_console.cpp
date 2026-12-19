@@ -3,7 +3,9 @@
 #include "audio_diag.h"
 #include "../audio/audio_cues.h"
 #include "../audio/audio_service.h"
+#include "../audio/hazard_cues.h"
 #include "camera_diag.h"
+#include "../camera/camera_device.h"
 #include "../camera/camera_live.h"
 #include "../net/device_session.h"
 #include "../net/device_token.h"
@@ -63,6 +65,53 @@ static void rebootToDownload() {
   esp_restart();
 }
 
+// Kiem bang chon clip hazard (khong can loa), roi day ba ca bien vao loa:
+// muc 3 thieu huong, muc 3 huong la + nhan la, muc 1.
+static void hazardSelfTest() {
+  Serial.println("\n===== KIEM BANG CHON CLIP HAZARD =====");
+  struct Case { int level; const char *dir; const char *want; };
+  static const Case cases[] = {
+    { 1, "left",   "hazard_1" },
+    { 2, "left",   "hazard_1 dir_left" },
+    { 2, "center", "hazard_1 dir_center" },
+    { 2, "right",  "hazard_1 dir_right" },
+    { 2, "",       "hazard_1" },
+    { 3, "center", "hazard_1 dir_center stop_now" },
+    { 3, "",       "hazard_1 stop_now" },
+    { 3, "up",     "hazard_1 stop_now" },
+    { 0, "left",   "hazard_1" },
+    { 9, "right",  "hazard_1 dir_right stop_now" },
+  };
+  int fail = 0;
+  for (const Case &k : cases) {
+    const char *ids[HAZARD_MAX_CUES];
+    int n = hazardCueIds(k.level, k.dir, ids);
+    char got[80] = "";
+    bool clipsOk = true;
+    for (int i = 0; i < n; i++) {
+      if (i) strlcat(got, " ", sizeof(got));
+      strlcat(got, ids[i], sizeof(got));
+      if (!cueFind(ids[i])) clipsOk = false;
+    }
+    bool ok = !strcmp(got, k.want) && clipsOk;
+    if (!ok) fail++;
+    Serial.printf("  %s muc %d dir=%-6s -> %s%s\n", ok ? "OK " : "SAI", k.level,
+                  k.dir[0] ? k.dir : "-", got, clipsOk ? "" : "  (thieu clip trong flash)");
+  }
+  Serial.printf("Ket qua: %d/%d dat\n", (int)(sizeof(cases) / sizeof(cases[0])) - fail,
+                (int)(sizeof(cases) / sizeof(cases[0])));
+  Serial.println("Phat ca bien: muc 3 khong huong, muc 3 huong 'up' nhan la, muc 1");
+  audioSimulateHazard(3, "", "");
+  audioSimulateHazard(3, "up", "xyz_new_label");
+  audioSimulateHazard(1, "left", "person");
+}
+
+bool consolePressPending() {
+  if (!Serial.available()) return false;
+  int c = Serial.peek();
+  return c == 'p' || c == 'P';
+}
+
 void consolePoll() {
   if (!Serial.available()) return;
 
@@ -93,7 +142,8 @@ void consolePoll() {
     Serial.println("tieng loi (bip bip 400 Hz)");
     cueError();
   } else if (c == 'p' || c == 'P') {
-    audioSimulatePress(3000);
+    // 'P' = 6 s cho cau dai (lenh nhan tin, chi duong co dia chi).
+    audioSimulatePress(c == 'P' ? 6000 : 3000);
   } else if (c == 'i' || c == 'I') {
     Serial.println("\n===== DAY LEN BANG GOI NHO (512 B, NoDelay) =====");
     wifiUploadTest(200 * 1024, 512, true);
@@ -110,11 +160,29 @@ void consolePoll() {
     diagMicLevel();
   } else if (c == 'n' || c == 'N') {
     diagNoiseVsCamera();
+  } else if (c == 'x' || c == 'X') {
+    cameraRawClockStep();
+  } else if (c == 'g' || c == 'G') {
+    // Gia lap `cam` di duong (khong qua server) de do fps va anh luot sau khi
+    // doi co. Go lan nua de tat.
+    if (liveKind() == LIVE_NONE) liveCam(LIVE_NAV, FRAMESIZE_QVGA, 15, 15);
+    else                         liveStop();
   } else if (c == 'c' || c == 'C') {
     // photoCapture() tra anh cu truoc khi chup — ma anh cu co the dang duoc
     // task mang day len. Cho duong len ranh moi chup.
     if (!sessionUplinkIdle()) Serial.println("Duong len dang day anh — thu lai sau");
     else                      diagCaptureTest();
+  } else if (c == 'h') {
+    // Hai khung mau cua FIRMWARE_ENDPOINTS 16/12. Ky vong: bip + "Ben trai.",
+    // roi bip + "Phia truoc." + "Dung lai.".
+    Serial.println("\n===== GIA LAP HAZARD (2 khung mau) =====");
+    audioSimulateHazard(2, "left", "pole");
+    audioSimulateHazard(3, "center", "motorbike");
+  } else if (c == 'H') {
+    hazardSelfTest();
+  } else if (c == 'z' || c == 'Z') {
+    Serial.println("\n===== GIA LAP 2 CLIP KHAN 0x05 (hazard_3 roi stop_now) =====");
+    audioSimulateUrgentClip();
   } else if (c == 'r' || c == 'R') {
     memReport("theo yeu cau");
   }

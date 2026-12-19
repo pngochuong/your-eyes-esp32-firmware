@@ -18,6 +18,7 @@
 #include "audio_dsp.h"
 #include "audio_i2s.h"
 #include "audio_player.h"
+#include "hazard_cues.h"
 #include "audio_recorder.h"
 #include "play_queue.h"
 #include "../camera/camera_capture.h"
@@ -38,6 +39,18 @@ static const unsigned long REPLY_TIMEOUT_MS = 15000;
 // xong. Tren duong cham (hotspot 9 KB/s) anh 60 KB mat ~7 s; qua tran nay thi
 // bo luot moi va keu loi, khong ghi de bo dem dang duoc gui.
 static const unsigned long UPLINK_WAIT_MS = 8000;
+
+// 🔴 Sau turn_end ma duong len van chua day het (anh/tieng ket trong socket) qua
+// ngan nay thi bao loi NGAY. Do 2026-12-16 (hotspot -77..-82 dBm): ghi ket 25 s
+// roi socket rot, trong luc do khong keu gi va server hien "dang nghe" mai.
+// Dong ho REPLY_TIMEOUT_MS bi dat lai suot luc duong len ban nen khong bao gio
+// keu. Ghi ket thi task mang van tu bo sau WS_IO_MS — day chi la bao cho nguoi dung.
+static const unsigned long UPLINK_FAIL_MS = 6000;
+
+// Giu nut ngan hon muc nay ma anh chua xong thi khong gui anh.
+static const unsigned long IMG_MIN_HOLD_MS = 150;
+// Cho anh toi da bay lau truoc khi turn_end di khong co anh.
+static const unsigned long PHOTO_WAIT_MS   = 1500;
 
 // 🔴 Khoi dong lai khi TLS khong bat tay noi vi het RAM noi LIEN.
 // Do that tren board (2026-08-27): mot phien mbedtls doi ~45 KB lien, va sau
@@ -94,9 +107,29 @@ static void encodeUpTo(size_t haveSamp, bool flush) {
   sessionAudioPush(g_encBytes, flush);
 }
 
+// Anh cua luot duoc chup tren task live trong luc task audio thu. Cai co nay:
+// anh chua giao cho task mang. Chi task audio dung.
+static bool          s_imgPending = false;
+static unsigned long s_photoFrom  = 0;    // luc bam, de in anh mat bao lau
+
+// Chup xong thi giao anh cho task mang. Goi giua hai lan doc mic.
+static void sendPhotoIfReady() {
+  if (!s_imgPending) return;
+  LiveJobState st = liveJobState();
+  if (st == LIVE_JOB_BUSY) return;
+  s_imgPending = false;
+  if (st == LIVE_JOB_OK) {
+    Serial.printf("Anh luot san sang sau bam %lu ms\n", millis() - s_photoFrom);
+    sessionImage(photoData(), photoSize());
+  } else {
+    Serial.println("Khong co anh — luot nay chi co tieng");
+  }
+}
+
 // Ham goi lai cua recordWhileHeld()/recordFixed(): loc roi nen ngay mieng vua
 // doc duoc, giua hai lan doc mic.
 static void onRecChunk(size_t from, size_t count) {
+  sendPhotoIfReady();
   dspStreamPrep(from, count);
   encodeUpTo(from + count, false);
 }
@@ -118,6 +151,7 @@ static volatile bool s_gotReply     = false;
 static volatile bool s_rejected     = false;   // error rate_limited cho luot nay
 static volatile bool s_lost         = false;   // socket rot giua luc cho
 static unsigned long s_waitSince    = 0;
+static unsigned long s_turnEndAt    = 0;   // luc turn_end vao hang gui (cho UPLINK_FAIL_MS)
 
 // 🔴 Socket rot thi phai bo moi tieng dang cho — nhung pqFlush() chi duoc chay
 // tren task DOC (task audio): neu task mang xoa giua luc task audio dang
@@ -127,6 +161,9 @@ static volatile bool s_dropAll = false;
 
 // Moc first_byte_ms cua reply dang nhan (task mang ghi va doc).
 static unsigned long s_firstByte = 0;
+// Dem byte 0x02 cua reply dang nhan — in o reply_end de biet server CO gui tieng that
+// hay chi gui cue (co `audio` trong JSON khong du ket luan khi loa hong, khong nghe duoc).
+static size_t s_audioBytes = 0;
 
 // Luc nha nut (turn_end) cua luot gan nhat. Chi de in "nha nut -> nghe tieng"
 // — con so nguoi dung cam thay, ma bang thoi gian cua perf_probe khong co.
@@ -193,6 +230,7 @@ static void hReply(const SessionReply &r) {
   else if (!strcmp(r.live, "nav")) s_pendingLive = LIVE_NAV;
 
   s_firstByte = 0;
+  s_audioBytes = 0;
   PqEvent e = {};
   e.type        = PQ_REPLY;
   e.hasAudio    = r.hasAudio;
@@ -223,11 +261,32 @@ static void hReply(const SessionReply &r) {
 static void hAudio(const uint8_t *p, size_t n) {
   if (s_skipping || hangupMuting()) return;
   if (!s_firstByte) s_firstByte = millis();
+  s_audioBytes += n;
   pqPushAudio(p, n);
+}
+
+// Clip canh bao khan 0x05 (spec 17/12 muc 3). KHONG qua luat chan reply luot
+// cu (s_skipping) va khong can reply/reply_end: canh bao vat can luon phai keu.
+// play_queue giu clip moi nhat ke ca khi bam nut; dang giu nut thi task audio
+// chua goi playerPump() nen clip tu phat sau khi nha (mic chung I2S).
+static void hUrgentAudio(const uint8_t *p, size_t n, bool first, bool last) {
+  static size_t total = 0;
+  static unsigned long t0 = 0;
+  if (first) { pqUrgentClipBegin(); total = 0; t0 = millis(); }
+  pqUrgentClipAppend(p, n);
+  total += n;
+  if (last) {
+    pqUrgentClipCommit();
+    Serial.printf("<< CANH BAO 0x05: %u B (~%u ms tieng), nhan trong %lu ms\n",
+                  (unsigned)total, (unsigned)(total / 8), millis() - t0);
+  }
 }
 
 static void hReplyEnd(const char *turn) {
   if (s_skipping) { s_skipping = false; return; }
+  Serial.printf("<< reply_end %s: %u byte tieng 0x02 (~%u ms)\n", turn, (unsigned)s_audioBytes,
+                (unsigned)(s_audioBytes / 8));   // IMA 4 bit x 16 kHz = 8 byte/ms
+  s_audioBytes = 0;
   PqEvent e = {};
   e.type        = PQ_REPLY_END;
   e.firstByteMs = s_firstByte;
@@ -237,19 +296,31 @@ static void hReplyEnd(const char *turn) {
 }
 
 static void hHazard(int level, const char *dir, const char *kind) {
-  // Muc 6: phat hazard_<level>; muc >= 2 them dir_*, muc 3 them stop_now.
-  // Server da chong lam phien — kinh phat MOI khung nhan duoc.
-  if (level < 1) level = 1;
-  if (level > 3) level = 3;
-  Serial.printf("<< HAZARD muc %d, %s, %s\n", level, dir, kind);
-  char id[24];
-  snprintf(id, sizeof(id), "hazard_%d", level);
-  pqUrgent(id);
-  if (level >= 2 && dir[0]) {
-    snprintf(id, sizeof(id), "dir_%s", dir);
-    pqUrgent(id);
+  // Chon clip theo hazard_cues.h (ban 16/12). Server da chong lam phien va co
+  // the nang muc 2 -> 3 cho cung vat — kinh phat MOI khung, khong gop theo kind.
+  const char *ids[HAZARD_MAX_CUES];
+  int n = hazardCueIds(level, dir, ids);
+  Serial.printf("<< HAZARD muc %d, dir=%s, kind=%s ->", level, dir[0] ? dir : "-",
+                kind[0] ? kind : "-");
+  for (int i = 0; i < n; i++) Serial.printf(" %s", ids[i]);
+  if (!pqUrgentGroup(ids, n)) Serial.print("  [HANG KHAN DAY - BO]");
+  Serial.println();
+}
+
+void audioSimulateUrgentClip() {
+  const char *ids[] = { "hazard_3", "stop_now" };
+  for (const char *id : ids) {
+    const CueClip *c = cueFind(id);
+    if (!c) { Serial.printf("Khong co clip %s trong flash\n", id); continue; }
+    for (uint32_t off = 0; off < c->bytes; off += 1024) {
+      uint32_t n = c->bytes - off < 1024 ? c->bytes - off : 1024;
+      hUrgentAudio(c->data + off, n, off == 0, off + n >= c->bytes);
+    }
   }
-  if (level >= 3) pqUrgent("stop_now");
+}
+
+void audioSimulateHazard(int level, const char *dir, const char *kind) {
+  hHazard(level, dir ? dir : "", kind ? kind : "");
 }
 
 static void hCue(const char *id) {
@@ -257,11 +328,13 @@ static void hCue(const char *id) {
   pqUrgent(id);
 }
 
-static void hCam(const char *size, int fps, int quality) {
-  // `cam` dau tien sau mot reply co live -> dung kieu reply do noi. Nhung
-  // `cam` sau do (OCR xong, server tu dung lai nav) khong co reply nao di
-  // kem — doan theo kich thuoc: nav chay qvga, OCR chay vga (muc 6).
-  LiveKind k = s_pendingLive;
+static void hCam(const char *size, int fps, int quality, const char *mode) {
+  // Server moi gui kem `mode`. Thieu (server cu) thi doan: `cam` dau tien sau
+  // mot reply co live -> dung kieu reply do noi; `cam` sau do (OCR xong, server
+  // tu dung lai nav) khong co reply di kem — theo kich thuoc (muc 6).
+  LiveKind k = !strcmp(mode, "nav") ? LIVE_NAV
+             : !strcmp(mode, "ocr") ? LIVE_OCR
+             : s_pendingLive;
   s_pendingLive = LIVE_NONE;
   if (k == LIVE_NONE) k = (!strcasecmp(size, "qvga") || !strcasecmp(size, "qqvga")) ? LIVE_NAV : LIVE_OCR;
   liveCam(k, cameraParseSize(size, FRAMESIZE_VGA), fps, quality);
@@ -302,12 +375,15 @@ static void hCallState(const char *call, const char *state, const char *peer,
                 reason[0] ? " (" : "", reason, reason[0] ? ")" : "");
 }
 
-static bool liveSend(const uint8_t *jpg, size_t len) {
-  return sessionLiveFrame(jpg, len, 2000);
+static bool liveSend(const uint8_t *jpg, size_t len, unsigned long waitMs) {
+  return sessionLiveFrame(jpg, len, waitMs);
 }
 
-static void onPlayed(const char *turn, unsigned long firstByteMs, unsigned long firstAudioMs) {
-  sessionPlayed(turn, firstByteMs ? firstByteMs : firstAudioMs, firstAudioMs);
+static void onPlayed(const char *turn, unsigned long firstByteMs, unsigned long firstAudioMs,
+                     bool aborted) {
+  sessionPlayed(turn, firstByteMs ? firstByteMs : firstAudioMs, firstAudioMs, aborted);
+  Serial.printf(">> played %s%s\n", turn, aborted ? " (aborted)" : "");
+  if (aborted || !firstAudioMs) return;
   if (s_releaseAt && !strcmp(turn, s_curTurn)) {
     unsigned long r = s_releaseAt;
     s_releaseAt = 0;
@@ -322,6 +398,7 @@ void startSession() {
   h.onDown     = hDown;
   h.onReply    = hReply;
   h.onAudio    = hAudio;
+  h.onUrgentAudio = hUrgentAudio;
   h.onReplyEnd = hReplyEnd;
   h.onHazard   = hHazard;
   h.onCue      = hCue;
@@ -330,6 +407,7 @@ void startSession() {
   h.onLiveEnd  = hLiveEnd;
   h.onError    = hError;
   h.onCallState = hCallState;
+  if (cameraIsReady()) sessionSetCamera(cameraSensorName(), cameraMaxSizeName());
   sessionBegin(h);
 }
 
@@ -337,18 +415,6 @@ void startSession() {
 // Mot luot hoi
 // ============================================================================
 static bool btnDown() { return btnPressedRaw(); }
-
-// 🔴 "Con giu" tinh trong mot cua so ngan, khong phai mot lan doc: tin hieu nut
-// dut thoang qua duoc luc dang giu (do 2026-10-21), mot lan doc dung luc do
-// bien ca luot thanh 0 byte. Cu bam ngan that su thi mat ~windowMs.
-static bool btnHeld(unsigned long windowMs = 60) {
-  unsigned long t = millis();
-  do {
-    if (btnDown()) return true;
-    vTaskDelay(5 / portTICK_PERIOD_MS);
-  } while (millis() - t < windowMs);
-  return false;
-}
 
 // Luc nut nha han lan truoc. Bam lai som hon PRESS_GAP_MS thi chua tinh — xem
 // waitRelease().
@@ -358,7 +424,8 @@ static const unsigned long PRESS_GAP_MS = 250;
 // Ham dung cua playerPump(): nguoi dung bam nut, socket vua rot, hoac cuoc goi
 // vua noi may (server da tu dung moi cau dang doc — muc 16.2).
 static bool stopPlayback() {
-  return btnDown() || s_dropAll || (s_call == CALL_ACTIVE && !s_hangupSent);
+  return btnDown() || consolePressPending() || s_dropAll ||
+         (s_call == CALL_ACTIVE && !s_hangupSent);
 }
 
 static unsigned long waitRelease() {
@@ -456,30 +523,36 @@ static void runTurn(bool simulated, unsigned long holdMs) {
   sessionTurnStart(turn, tPress);
   perfMark("turn_start");
 
-  // 1. Chup TRUOC khi thu: anh phai la khoanh khac bam, khong phai luc nha.
-  bool havePhoto = photoCapture();
-  perfMark("chup anh");
+  // 1. Anh chup tren task live, mic mo NGAY. 🔴 Truoc day chup xong moi doc mic:
+  // DMA mic chi giu ~90 ms nen mat 220-480 ms dau cau, STT nghe sai chu dau.
+  s_photoFrom  = tPress;
+  s_imgPending = true;
+  liveJobStart(photoCapture);
 
-  // 2. Giao anh NGAY (muc 12, buoc 3) — no di len trong luc nguoi dung dang noi.
-  // Da nha nut truoc khi chup xong thi day la cu bam KHONG noi (= "dung" khi
-  // dang phat nhac / chi duong, muc 5.5): khong can anh, tiet kiem duong len.
-  bool held = simulated || btnHeld();
-  if (havePhoto && held) sessionImage(photoData(), photoSize());
-  else if (!havePhoto)   Serial.println("Khong co anh — luot nay chi co tieng");
-
-  // 3. Thu va day tieng THEO LUONG (muc 1, buoc 9).
+  // 2. Thu va day tieng THEO LUONG (muc 1, buoc 9). Anh giao cho task mang ngay
+  // khi chup xong, giua hai lan doc mic (onRecChunk).
   encodeBegin();
   sessionAudioOpen(sendBuf);
   size_t pcmBytes = 0;
   unsigned long releaseAt = 0;
-  if (simulated)  pcmBytes = recordFixed(holdMs, onRecChunk);
-  else if (held)  pcmBytes = recordWhileHeld(onRecChunk, releaseAt);
+  if (simulated) pcmBytes = recordFixed(holdMs, onRecChunk);
+  else           pcmBytes = recordWhileHeld(onRecChunk, releaseAt);
   perfMark("thu am + nen + day");
 
   if (simulated) releaseAt = millis();
   else if (releaseAt) s_releasedAt = millis();  // Da loc nha nut trong vong thu.
   else releaseAt = waitRelease();
   perfMark("cho nha nut");
+
+  // Nha truoc khi anh kip chup. Cu bam cuc ngan la lenh "dung" (muc 5.5): khong
+  // can anh, tiet kiem duong len. Dai hon thi cho anh — phai di TRUOC turn_end.
+  if (s_imgPending && (simulated || releaseAt - tPress >= IMG_MIN_HOLD_MS)) {
+    unsigned long t = millis();
+    while (liveJobState() == LIVE_JOB_BUSY && millis() - t < PHOTO_WAIT_MS)
+      vTaskDelay(5 / portTICK_PERIOD_MS);
+    sendPhotoIfReady();
+  }
+  s_imgPending = false;
 
   // 🔴 Cu bam ngan KHONG bi bo nhu truoc (MIN_MS). Voi server nay "bam khong
   // noi" la mot lenh that — dung nhac, dung chi duong (muc 5.5) — nen van phai
@@ -497,9 +570,13 @@ static void runTurn(bool simulated, unsigned long holdMs) {
     cueError();
   } else {
     s_waitSince = millis();
+    s_turnEndAt = s_waitSince;
   }
   perfReport();
   memReport("sau mot luot");
+  // 🔴 Cho viec chup xong han truoc khi nhan luot / lenh moi: no con dang ghi
+  // bo dem anh.
+  while (liveJobState() == LIVE_JOB_BUSY) vTaskDelay(5 / portTICK_PERIOD_MS);
   // Anh KHONG tra o day: task mang co the van dang day no. photoCapture() cua
   // luot sau tu tra, va luot sau chi chup khi duong len da ranh (o tren).
 }
@@ -604,7 +681,17 @@ static void checkReplyWait() {
   // Dong ho chi chay khi luot da RA KHOI kinh. Duong len khung 10 s thi server
   // chua co gi de tra loi — keu loi luc do la oan, con nguoi dung bam lai thi
   // huy mat luot dang toi.
-  if (!sessionUplinkIdle()) { s_waitSince = millis(); return; }
+  if (!sessionUplinkIdle()) {
+    if (millis() - s_turnEndAt > UPLINK_FAIL_MS) {
+      s_waiting = false;
+      Serial.printf("Duong len ket qua %lu s sau nha nut — keu loi (mang yeu?)\n",
+                    UPLINK_FAIL_MS / 1000);
+      cueError();
+      return;
+    }
+    s_waitSince = millis();
+    return;
+  }
   if (millis() - s_waitSince > REPLY_TIMEOUT_MS) {
     s_waiting = false;
     Serial.printf("Qua %lu s khong co reply cho %s — keu loi\n",
