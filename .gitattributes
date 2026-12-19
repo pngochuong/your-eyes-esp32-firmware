@@ -1,0 +1,8 @@
+* text=auto
+*.wav binary
+
+# File sinh bằng máy / nhúng: ẩn khỏi diff và thống kê ngôn ngữ của GitHub
+src/audio/cue_clips_data.h  linguist-generated=true
+src/web/web_index_html.h    linguist-generated=true
+src/web/web_server.cpp      linguist-vendored=true
+camera_pins.h               linguist-vendored=true

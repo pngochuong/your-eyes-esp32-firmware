@@ -1,8 +1,8 @@
-"""Sinh src/audio/cue_clips_data.h tu thu muc cues/ (bo clip cua server).
+"""Sinh src/audio/cue_clips_data.h tu thu muc assets/cues/ (bo clip cua server).
 
 Chay lai moi khi server doi bo clip (doi chu, tang CUE_VERSION):
 
-    python tools/gen_cue_clips.py            # mac dinh doc cues/, ghi src/audio/cue_clips_data.h
+    python tools/gen_cue_clips.py            # mac dinh doc assets/cues/, ghi src/audio/cue_clips_data.h
     python tools/gen_cue_clips.py --cues D:/duong/khac/assets/cues
 
 Viec cua script:
@@ -53,7 +53,7 @@ def parse_wav(raw, name):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cues", default=os.path.join(ROOT, "cues"))
+    ap.add_argument("--cues", default=os.path.join(ROOT, "assets", "cues"))
     ap.add_argument("--out", default=os.path.join(ROOT, "src", "audio", "cue_clips_data.h"))
     a = ap.parse_args()
 
@@ -66,7 +66,7 @@ def main():
     out.append("// ============================================================================")
     out.append("// SINH BANG MAY bang tools/gen_cue_clips.py — DUNG SUA TAY.")
     out.append("// ============================================================================")
-    out.append(f"// Nguon: cues/manifest.json, cue_version = {ver}, {len(clips)} clip.")
+    out.append(f"// Nguon: assets/cues/manifest.json, cue_version = {ver}, {len(clips)} clip.")
     out.append("// Moi mang la khoi \"data\" cua file WAV IMA ADPCM 16 kHz mono, khoi 256 byte,")
     out.append("// da kiem sha256 voi manifest luc sinh. Chi cue_clips.cpp duoc include file nay.")
     out.append("// ============================================================================")

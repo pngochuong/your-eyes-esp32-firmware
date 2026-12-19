@@ -1,7 +1,7 @@
 // ============================================================================
 // SINH BANG MAY bang tools/gen_cue_clips.py — DUNG SUA TAY.
 // ============================================================================
-// Nguon: cues/manifest.json, cue_version = 2, 31 clip.
+// Nguon: assets/cues/manifest.json, cue_version = 2, 31 clip.
 // Moi mang la khoi "data" cua file WAV IMA ADPCM 16 kHz mono, khoi 256 byte,
 // da kiem sha256 voi manifest luc sinh. Chi cue_clips.cpp duoc include file nay.
 // ============================================================================
