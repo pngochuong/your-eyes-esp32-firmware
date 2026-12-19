@@ -1,102 +1,105 @@
-# Phát triển
+# Development
 
-## Cấu hình Arduino
+## Arduino settings
 
-| Mục | Giá trị |
+| Setting | Value |
 |---|---|
 | Board | `XIAO_ESP32S3` |
-| PSRAM | `OPI PSRAM` (bắt buộc, thiếu thì không đủ bộ đệm) |
-| Partition | `Default with spiffs (3MB APP/1.5MB SPIFFS)` |
-| Core | arduino-esp32 3.3.x (đã kiểm với 3.3.10) |
+| PSRAM | `OPI PSRAM` (required; buffers do not fit without it) |
+| Partition scheme | `Default with spiffs (3MB APP/1.5MB SPIFFS)` |
+| Core | arduino-esp32 3.3.x (checked with 3.3.10) |
 
-Thư mục repo phải trùng tên file `.ino`, nếu không Arduino báo `main file missing from sketch`.
+The repository folder must have the same name as the `.ino` file, or Arduino reports `main file missing from sketch`.
 
 ```bash
 FQBN="esp32:esp32:XIAO_ESP32S3:PSRAM=opi,PartitionScheme=default_8MB"
 arduino-cli compile -b "$FQBN" .
-arduino-cli compile --upload -p <CỔNG> -b "$FQBN" .
-arduino-cli monitor -p <CỔNG> -c baudrate=115200
+arduino-cli compile --upload -p <PORT> -b "$FQBN" .
+arduino-cli monitor -p <PORT> -c baudrate=115200
 ```
 
-## Cấu hình
+## Configuration
 
-| Muốn đổi | Sửa ở |
+| To change | Edit |
 |---|---|
-| Wi-Fi | `secrets.h` (chép từ `secrets.example.h`, không commit) |
-| Địa chỉ server, TLS hay LAN, mã kính | [app_config.h](../app_config.h) |
-| Chân GPIO, thời gian thu tối đa, XCLK | [app_config.h](../app_config.h) |
-| Model camera | [board_config.h](../board_config.h) |
-| Âm lượng, preroll | [audio_player.cpp](../src/audio/audio_player.cpp) |
+| Wi-Fi | `secrets.h` (copy of `secrets.example.h`, not committed) |
+| Server address, TLS or LAN, device id | [app_config.h](../app_config.h) |
+| GPIO pins, maximum recording time, XCLK | [app_config.h](../app_config.h) |
+| Software JPEG mode | `CAM_SOFT_JPEG` in [app_config.h](../app_config.h) |
+| Camera model | [board_config.h](../board_config.h) |
+| Volume, preroll | [audio_player.cpp](../src/audio/audio_player.cpp) |
 
-Nút vặn chỉ một khối dùng thì nằm ngay trong `.cpp` của khối đó.
+A knob used by a single module lives in that module's `.cpp`.
 
-## Nạp token
+To override a switch on one machine without editing tracked files, create `local_config.h` next to the sketch (ignored by git), for example `#define CAM_SOFT_JPEG 1`.
 
-Token của kính nằm trong NVS, không nằm trong mã và không được in ra log. Nạp một lần, sống qua các lần nạp firmware.
+## Provisioning the device token
 
-- Gõ `=<token>` trong Serial Monitor, hoặc
-- Đặt `VISIONCARE_DEVICE_CLIENT_TOKEN=...` trong file `.env` (đã bị git bỏ qua) rồi chạy:
+The token is stored in NVS, never in source code, and never printed. Set it once; it survives reflashing.
+
+- Type `=<token>` in the serial monitor, or
+- put `VISIONCARE_DEVICE_CLIENT_TOKEN=...` in a `.env` file (ignored by git) and run:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\nap_token.ps1 -Port <CỔNG>
+powershell -ExecutionPolicy Bypass -File tools\nap_token.ps1 -Port <PORT>
 ```
 
-## Đổi bộ clip âm thanh
+## Updating the audio clips
 
-Chép `assets/cues/` mới từ server, rồi:
+Copy the new `assets/cues/` from the server, then:
 
 ```bash
 python tools/gen_cue_clips.py
 ```
 
-Script kiểm sha256 theo `manifest.json` và sinh `src/audio/cue_clips_data.h`. Không sửa file đó bằng tay.
+The script verifies each file's sha256 against `manifest.json` and generates `src/audio/cue_clips_data.h`. Do not edit that file by hand.
 
-## Lệnh Serial
+## Serial commands
 
-| Phím | Việc |
+| Key | Action |
 |---|---|
-| `=<token>` | Lưu token, mở lại phiên |
-| `v` | Trạng thái phiên và live (fps, tuổi khung, khung bỏ) |
-| `p` / `P` | Giả lập giữ nút 3 s / 6 s |
-| `c` | Chụp thử, đo độ sáng và độ nét |
-| `l` | Đo mức mic 6 giây |
-| `b` | Nghe tiếng báo lỗi |
-| `t` / `k` / `m` | Phát sin tăng dần / sin liên tục 30 s / so sánh khe I2S |
-| `n` | Đo nhiễu nền khi camera bật và tắt |
-| `w` / `s` | Kiểm đường mạng từng chặng / quét Wi-Fi |
-| `u` / `d` / `i` | Đo tốc độ đẩy / tải / đẩy gói nhỏ (không TLS) |
-| `g` | Bật tắt live giả lập, không qua server |
-| `z` | Giả lập clip cảnh báo khẩn |
-| `h` / `H` | Giả lập khung `hazard` cũ / kiểm bảng chọn clip |
-| `x` | Đổi từng nấc xung cảm biến (chỉ để thử) |
-| `r` | Bộ nhớ còn lại |
-| `!` | Khởi động lại vào chế độ nạp (dùng khi nạp từ xa) |
+| `=<token>` | Store the token and reopen the session |
+| `v` | Session and live status (fps, frame age, dropped frames) |
+| `p` / `P` | Simulate holding the button for 3 s / 6 s |
+| `c` | Test capture with brightness and sharpness |
+| `l` | Measure mic level for 6 s |
+| `b` | Play the error beep |
+| `t` / `k` / `m` | Rising sine / 30 s continuous sine / compare I2S slots |
+| `n` | Noise floor with the camera on and off |
+| `w` / `s` | Check the network stage by stage / scan Wi-Fi |
+| `u` / `d` / `i` | Upload / download / small-packet upload speed (no TLS) |
+| `g` | Toggle a simulated live stream, without the server |
+| `z` | Simulate urgent warning clips |
+| `h` / `H` | Simulate the legacy `hazard` frame / check clip selection |
+| `x` | Step the sensor clock divider (software JPEG mode, experiments only) |
+| `r` | Free memory |
+| `!` | Reboot into download mode (for remote flashing) |
 
-Mỗi lượt bấm nút tự in bảng thời gian từng chặng và bộ nhớ.
+Every button press prints a per-stage timing table and memory usage.
 
-## Test đầu-cuối
+## End-to-end test
 
-[tools/demo_e2e.py](../tools/demo_e2e.py) (Windows) cho loa máy tính đóng vai người hỏi: mỗi lần kính báo bấm nút, script đọc một câu hỏi tiếng Việt cho mic thu, rồi tổng kết từng lượt từ log Serial.
+[tools/demo_e2e.py](../tools/demo_e2e.py) (Windows) uses the computer's speaker as the person asking. Each time the glasses report a button press, the script speaks a Vietnamese question for the mic to pick up, then summarises each turn from the serial log.
 
 ```bash
-python tools/demo_e2e.py --auto 3     # 3 lượt giả lập
+python tools/demo_e2e.py --auto 3     # 3 simulated turns
 ```
 
-Cần `pyserial` và giọng đọc tiếng Việt của Windows. Đóng Serial Monitor trước khi chạy.
+It needs `pyserial` and the Vietnamese Windows voice. Close the serial monitor first.
 
-## Gỡ lỗi nhanh
+## Troubleshooting
 
-| Triệu chứng | Kiểm |
+| Symptom | Check |
 |---|---|
-| Không vào được Wi-Fi | ESP32-S3 chỉ bắt 2,4 GHz; gõ `s` xem sóng |
-| `502 Bad Gateway` khi mở phiên | Server hoặc tunnel không trả lời, không phải lỗi kính |
-| Đóng mã `4401` | Sai token |
-| Đóng mã `4000` | Phiên khác cùng mã kính đã thay thế |
-| Camera init được nhưng không có khung | Kiểm chân dữ liệu, xem [HARDWARE.md](HARDWARE.md) |
-| Loa rè hoặc nhỏ | Gõ `t` để tách lỗi phần cứng và lỗi dữ liệu |
+| Cannot join Wi-Fi | The ESP32-S3 only supports 2.4 GHz; type `s` to scan |
+| `502 Bad Gateway` when opening the session | The server or tunnel is not answering; not a device fault |
+| Close code `4401` | Wrong token |
+| Close code `4000` | Another session with the same device id replaced this one |
+| Camera initialises but delivers no frames | Reseat the camera module; try `CAM_SOFT_JPEG 1` |
+| Distorted or quiet speaker | Type `t` to separate a hardware fault from a data fault |
 
-## Quy ước mã
+## Code conventions
 
-- Comment tiếng Việt **không dấu**, giải thích *vì sao*. Dấu 🔴 đánh dấu chỗ đã sai một lần.
-- Mỗi header mở đầu bằng khối nói rõ module **lo gì và không lo gì**.
-- Module mới nằm trong `src/`, đuôi `.cpp` (Arduino chỉ biên dịch đệ quy thư mục này).
+- Comments are Vietnamese **without diacritics** and explain *why*. 🔴 marks something that broke once already.
+- Every header starts with a block stating what the module **does and does not** handle.
+- New modules go in `src/` as `.cpp` files (Arduino only compiles that folder recursively).

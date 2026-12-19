@@ -1,709 +1,266 @@
-# Firmware kính: việc kính phải làm và endpoint
+# Glasses ↔ server contract
 
-> **Bản sao hợp đồng từ repo server** ([visioncare-host-demo](https://github.com/hohoangluan/visioncare-host-demo)). Tên file trong backtick là mã phía server. Các mục đánh ngày ghi đè mục cũ hơn. Tóm tắt phía firmware: [ARCHITECTURE.md](ARCHITECTURE.md).
+Condensed English edition of the contract maintained in the server repository ([visioncare-host-demo](https://github.com/hohoangluan/visioncare-host-demo)), limited to what firmware needs. Source comments cite it by section number. Where a dated revision differs from a numbered section, the newer revision wins.
 
-Dành cho người viết firmware ESP32-S3. Mọi khung, mã và con số đọc từ mã nguồn
-(`live/device_session.py`, `live/ws_adapter.py`, `live/protocol.py`, `pipeline/guard.py`,
-`pipeline/pending_action.py`, `pipeline/cues.py`, `app.py`, `config.py`) và đối chiếu với E2E thật
-(`docs/E2E_FULL_FLOW.md`). Đường chính là **một WebSocket mỗi kính: `WS /v2/session`**.
-Đường POST cũ (`/process`) vẫn chạy cho firmware cũ (mục 8).
+The main path is **one WebSocket per device: `wss://<host>/v2/session`** (TLS, port 443).
 
-## 17/12/2026 • OV3660: ảnh lớn, OCR không căn khung, cảnh báo bằng âm thanh
+## 0. Notes of 09–10 Dec
 
-> Bản sao mục 17/12 từ `visioncare-host-demo/docs/FIRMWARE_ENDPOINTS.md` (nguồn sự thật, tên file trong backtick là mã server).
+### 0.1 Changes
+- Obstacle stream is `cam qvga` at 15 fps, quality 15.
+- "Find object" became a live session (section 6.2).
+- The server sends `cam.mode` (`"nav"` or `"ocr"`) with every `cam`. Without it, firmware infers the mode from `reply.live`, then from the frame size.
+- `played` is mandatory for **every** `reply` with audio, including `result-*`. The server uses it as a receipt; send `"aborted":true` when playback was cut off.
 
-Thay mục 16/12 ở ba điểm: kính **khai năng lực** trong `hello`, server **xin ảnh tới QXGA 2048 × 1536**, và cảnh báo vật cản
-tới kính **dưới dạng âm thanh** (không còn khung JSON `hazard`). URL, token, `cue_version`, khung `0x01/0x02/0x03/0x04`, `cam`,
-`capture`, `cue`, `end` giữ nguyên. Kính chưa sửa vẫn chạy được: server coi là OV2640 (tối đa `uxga`) và gửi cảnh báo bằng `0x02`.
+## Revision 17 Dec: capabilities, large images, audio warnings
 
-### 1. `hello` khai năng lực (mới, không bắt buộc)
+### 1. `hello` declares capabilities (optional)
 
 ```json
 {"t":"hello","device":"glasses-123","token":"…","cue_version":2,"fw":"2.2.0","accept":"ima_adpcm",
- "camera":{"sensor":"ov3660","max":"qxga"},"urgent_audio":true}
+ "camera":{"sensor":"ov2640","max":"uxga"},"urgent_audio":true}
 ```
 
-| Trường | Ý nghĩa | Thiếu thì |
+| Field | Meaning | If absent |
 |---|---|---|
-| `camera.sensor` | `ov3660` / `ov2640` (đọc `sensor->id.PID`) | `ov2640` |
-| `camera.max` | cỡ lớn nhất kính chụp được **mà không init lại camera**: `qxga` với OV3660 (cấp frame buffer lúc init ở QXGA) | `uxga` |
-| `urgent_audio` | `true` khi kính phát được khung `0x05` (mục 3) | server dùng `0x02` |
+| `camera.sensor` | `ov3660` / `ov2640`, from `sensor->id.PID` | `ov2640` |
+| `camera.max` | Largest size available without reinitialising the camera | `uxga` |
+| `urgent_audio` | The device can play `0x05` frames | Server uses `0x02` |
 
-Server không bao giờ xin cỡ lớn hơn `camera.max`.
+The server never asks for more than `camera.max`.
 
-### 2. Cỡ ảnh
+### 2. Image sizes
+- `qxga` = 2048 × 1536 is a valid size for `cam` and `capture`.
+- `hello_ok` may add `turn_size`, `turn_quality` and `turn_images` (several photos per turn, at least 600 ms apart, all before `turn_end`). These are optional; this firmware sends one SVGA photo per turn.
+- The live frame limit is 700 KB.
+- After changing size, discard old frames until the JPEG has the new width. The server accepts a width of at least 0.9 × the requested width.
 
-- Thêm tên cỡ **`qxga` = 2048 × 1536** cho `cam` và `capture` (`cameraParseSize`). OV3660 init với `frame_size = FRAMESIZE_QXGA`
-  (2 buffer PSRAM ≈ 2 × 630 KB) rồi hạ về cỡ ảnh lượt. Kính OV2640 giữ trần `uxga`.
-- **`hello_ok` có thêm ba trường phẳng** (chỉ gửi cho kính có khai `camera`):
-  `{"t":"hello_ok",…,"turn_size":"xga","turn_quality":10,"turn_images":3}` → dùng cỡ/chất lượng này cho ảnh lượt `0x01`
-  (đang là SVGA q12); `turn_images` xem gạch dưới.
-  Không có các trường này thì giữ SVGA q12, một ảnh mỗi lượt.
-- **Nhiều ảnh lượt (mới, không bắt buộc):** `hello_ok` có thêm `"turn_images":3`. Kính được gửi **tối đa `turn_images`
-  khung `0x01` trong một lượt**: ảnh đầu ngay khi bấm (như cũ, đường đoán sớm dùng nó), thêm 1–2 ảnh trong lúc người dùng
-  còn giữ nút, cách nhau ≥ 600 ms. Mọi ảnh phải tới **trước `turn_end`**; ảnh tới sau bị bỏ qua cho lượt đó. Server giữ
-  ảnh mới nhất nếu đủ nét, ảnh mới nhất nhoè thì dùng ảnh nét hơn hẳn (`pipeline/image_buffer.py`, Laplacian ở thang QVGA,
-  vài ms) — chọn ảnh không cộng thêm độ trễ. Chụp ảnh không được chặn đọc mic I2S (audio `0x03` vẫn đều, khung `0x01` xen
-  giữa các khung `0x03` được). Gửi một ảnh như cũ vẫn đúng; server cũ coi ảnh sau đè ảnh trước nên cũng vô hại.
-- Trần khung `0x04` nâng **300 KB → 700 KB** (`LIVE_MAX_FRAME_BYTES`). QXGA q10 cảnh nhiều chữ ~250–450 KB. Khung vượt trần bị bỏ.
-- Khi đổi cỡ, vẫn bỏ khung cũ tới khi JPEG mang đúng bề rộng mới (luật `cameraSetMode` hiện có). Server nhận khung có bề rộng
-  **≥ 0,9 × bề rộng cỡ xin** là ảnh đúng cỡ.
+### 3. Obstacle warnings are audio (`0x05`)
+- One binary frame `0x05` carries one complete IMA ADPCM clip (16 kHz mono, 256-byte blocks), usually ≤ 1.5 s, at most 24 KB.
+- Play it at once, interrupting speech. No `reply_end` wait and no `played`. A newer urgent clip replaces the current one. While the button is held, play after release.
+- `0x05` is not subject to the "drop the old turn" rule and needs no `reply` around it. A button press clears pending speech but **keeps the newest urgent clip**.
+- Devices that did not declare `urgent_audio` receive the same clip as `0x02`, queued behind buffered speech.
 
-Lệnh server sẽ gửi (fps thấp, ảnh lớn):
+## Revision 16 Dec: `hazard` frame (superseded)
 
-| Việc | Lệnh | Ghi chú |
-|---|---|---|
-| Đọc chữ | `{"t":"cam","size":"qxga","fps":3,"quality":10,"mode":"ocr"}` | chụp **một loạt** ~1–3 s, server tự chọn ảnh nét nhất rồi gửi `end`. **Không còn cue căn khung** (`look_left`, `move_closer`…) |
-| Tìm đồ | `{"t":"cam","size":"uxga","fps":4,"quality":12,"mode":"ocr"}` | server có thể hạ `xga` khi đo được fps nhận < 2 |
-| Cảnh báo vật cản | `{"t":"cam","size":"qvga","fps":15,"quality":15,"mode":"nav"}` | như cũ |
-
-Kính OV2640 (không khai `camera`) nhận `uxga` thay cho `qxga`.
-
-### 3. Cảnh báo vật cản = âm thanh `0x05` (thay khung `hazard`)
-
-- **Server LUÔN gửi cảnh báo bằng âm thanh** (không còn công tắc, kính không bao giờ nhận khung JSON `hazard` nữa).
-  Mỗi cảnh báo là **một khung binary `0x05` + một clip ADPCM trọn vẹn**
-  (IMA 4-bit, 16 kHz, mono, khối 256 byte như `0x02`), thường ≤ 1,5 s, tối đa ~2 s, ≤ 24 KB. Mức 3 có bíp cao dần và
-  lời “Dừng lại! Xe máy phía trước.”, mức 2 có bíp và lời như “Cột bên trái.”. Mức 1, nếu bật, chỉ có bíp.
-  Khởi động dựng clip giọng ở nền, clip chưa sẵn phát bíp ngay.
-- Kính xử lý `0x05` như **clip khẩn** hiện có của `hazard`: cắt câu đang phát, phát clip ngay, không chờ `reply_end`, không gửi
-  `played`. Clip khẩn mới thay clip khẩn đang phát. Đang GIỮ nút thì phát sau khi nhả (luật cũ, mic chung I2S).
-- `0x05` **không** bị luật "chặn reply của lượt cũ" bỏ và không cần `reply`/`reply_end` bao quanh. Bấm nút (`pqFlush()`)
-  xoá câu nói đang chờ nhưng **giữ clip khẩn mới nhất**, phát ngay sau khi nhả nút.
-- Kính chưa khai `urgent_audio` (firmware 2.1.0 hiện tại) nhận cùng clip qua `0x02`. Firmware 2.1.0 có phát được (`hAudio` →
-  hàng phát, không cần `reply`), nhưng clip **xếp sau phần câu nói đã đệm trong kính** — đang đọc câu dài thì cảnh báo có
-  thể trễ vài giây — và bị bỏ nếu kính đang chặn reply lượt cũ. Vì vậy cần làm `0x05` trước các việc khác.
-
-### 4. Kiểm tại bàn
-
-1. Serial in `hello` có `camera` và `urgent_audio`; log server: `camera=ov3660/qxga urgent=True`.
-2. Nói "đọc chữ" trước trang sách: kính nhận `cam qxga 3`, gửi vài khung 2048 px rồi nhận `end`; nghe đọc chữ, không nghe cue căn khung.
-3. Bật cảnh báo, đưa người/xe vào giữa khung: nghe bíp + câu cảnh báo cắt ngang câu đang đọc.
-4. Nhiều ảnh lượt: giữ nút nói "tôi đang cầm gì thế", lắc nhẹ đầu lúc bấm rồi giữ yên. Log server có
-   `ảnh lượt: chọn 2/3 (độ nét …)`; hồ sơ lượt có `image.jpg`, `image-2.jpg`, `image-3.jpg`. Audio không bị ngắt quãng.
-
-## 16/12/2026 • Sửa firmware cảnh báo va chạm — ĐÃ THAY BẰNG MỤC 17/12, FIRMWARE BỎ QUA MỤC NÀY
-
-> **Từ 17/12 server không còn gửi khung JSON `hazard`**: cảnh báo luôn là clip âm thanh `0x05`/`0x02` (mục 17/12). Phần cue `hazard_1` dưới đây chỉ giữ để tham khảo.
-
-**Tiếp tục dùng `WS /v2/session` trên cùng kết nối đã xác thực.** Máy chủ dự báo vật có thể đi vào lối, kể cả vật đứng yên khi người đeo tiến tới. Thay đổi ở kính là cách chọn âm sau khi nhận `hazard`. Giữ nguyên URL, token, phiên bản bộ âm và định dạng khung.
-
-### Camera và gói tin
-
-1. Nhận lệnh `cam`. Với cấu hình cảnh báo mặc định, máy chủ gửi khung text sau.
-
-```json
-{"t":"cam","size":"qvga","fps":15,"quality":15,"mode":"nav"}
-```
-
-2. Gửi mỗi JPEG mới trong **một khung binary gồm byte `0x04` rồi đến JPEG**, mặc định 320 × 240. Đọc cấu hình từ từng lệnh `cam`. Máy chủ cần chuỗi ảnh để bám vật và ước lượng độ trượt nền khi quay đầu. Kính không cần gửi IMU, tốc độ, tọa độ vật hoặc thời gian dự kiến va chạm.
-3. Máy chủ có thể gửi từng khung text dưới đây ngay giữa các khối audio `0x02`. Hai ví dụ là hai cảnh báo riêng biệt.
-
-```json
-{"t":"hazard","level":2,"dir":"left","kind":"pole"}
-```
+The current server no longer sends this frame. Firmware keeps the handling:
 
 ```json
 {"t":"hazard","level":3,"dir":"center","kind":"motorbike"}
 ```
 
-4. Đưa từng cảnh báo vào hàng phát khẩn ngay khi nhận. Không chờ `reply_end`, không gửi `played` riêng cho `hazard`. Máy chủ đã lọc bíp lặp và có thể tăng từ mức 2 lên 3 cho cùng vật. Không gộp các khung theo `kind` hoặc chặn mức 3 vì vừa phát mức 2.
-5. Tiếp tục gửi ảnh khi kính đang im lặng. Khi nhận `{"t":"end"}`, dừng luồng camera live. Không tự phát câu “đường an toàn” khi không có cảnh báo hoặc khi mất hình.
+| `level` | Clips, in order |
+|---|---|
+| 1 | `hazard_1` |
+| 2 | `hazard_1`, `dir_*` |
+| 3 | `hazard_1`, `dir_*`, `stop_now` |
 
-### Cách sửa bộ phát trên ESP32-S3
+`dir` is where the object is (`left`, `center`, `right`), not a turn instruction. An unknown `dir` drops the direction clip but level 3 still plays `stop_now`. `kind` is for logging only.
 
-**Mỗi khung chỉ phát một bíp `hazard_1` dài 80 ms.** Giữ nguyên `level` để quyết định lời nói. Mặc định máy chủ gửi mức 2 và 3.
+## 1. What the device does, in order
 
-| `level` nhận từ máy chủ | Thứ tự đưa clip vào hàng khẩn | Người đeo nghe |
-|---|---|---|
-| 1, nếu được bật | `hazard_1` | Một bíp |
-| 2 | `hazard_1` → `dir_*` | Một bíp và hướng của vật |
-| 3 | `hazard_1` → `dir_*` → `stop_now` | Một bíp, hướng của vật, “Dừng lại.” |
+**Power on**
+1. Load the token from NVS (section 2). Never compile it in, log it or put it in a URL.
+2. Declare `cue_version` = the value in `assets/cues/manifest.json` for the clips in flash (section 7).
 
-- `dir` là **hướng có vật**. `left` chọn `dir_left` “Bên trái.”, `center` chọn `dir_center` “Phía trước.”, `right` chọn `dir_right` “Bên phải.”. Đây không phải lệnh rẽ. Nếu hướng thiếu hoặc lạ, bỏ clip hướng và vẫn phát `stop_now` ở mức 3.
-- `kind` dùng cho nhật ký. Nhãn mới hoặc không nhận ra vẫn phát theo mức và hướng. Không đọc tên vật. Hai clip cũ `hazard_2` và `hazard_3` vẫn nằm trong bộ âm. Bỏ cách ghép tên clip từ số mức vì hai clip này phát ba nhịp và một âm dài 600 ms.
-- Trong repo firmware, `src/net/device_session.cpp` đã đọc các trường và gọi `onHazard`. Ở `src/audio/audio_service.cpp`, hàm `hHazard` giới hạn mức 1–3 rồi gọi `queueHazardCues(level, dir, pqUrgent)`. Hàm chọn clip nằm trong **`src/audio/hazard_cues.h`**. Khi chuyển sang bản firmware khác, mang theo cả tệp này và dòng `#include "hazard_cues.h"`. Trên máy chủ, xem `lanes/nav_live.py` và `live/protocol.py`.
-- **Kiểm tra tại bàn** bằng hai khung mẫu liên tiếp. Kỳ vọng lần đầu nghe bíp và “Bên trái.”, lần sau vẫn nghe bíp, “Phía trước.” rồi “Dừng lại.”. Thử thêm mức 3 với `dir` trống, nhãn lạ và lúc đang đọc câu trả lời. Xác nhận vẫn có câu dừng, luồng ảnh vẫn chạy và chỉ dừng khi nhận `end` hoặc kết thúc phiên.
+**Connect**
 
-### Đoạn C++ cho bản firmware riêng
+3. Open `wss://<host>/v2/session`. The server accepts first and checks `hello` afterwards, so **always read the close code** rather than the HTTP status.
+4. Send `hello` as the first frame within 10 s. Wait for `hello_ok` before any `turn_start`.
+5. Send `ping` every 25 s, idle or not. The server closes with 1001 after 60 s without an application frame.
+6. Keep the socket open; do not reconnect per turn.
 
-Nếu bản của bạn chưa có `hazard_cues.h`, tạo tệp đó cùng thư mục với `audio_service.cpp` và chép phần sau. Nếu đã có hàm `queueHazardCues`, chỉ đối chiếu nội dung để tránh định nghĩa trùng.
+**One turn**
 
-```cpp
-#pragma once
-#include <string.h>
+7. On press: stop playback and send `turn_start` (device-generated `turn` id, `t_press_ms` from `millis()`). The server cancels the previous turn.
+8. Send the photo as `0x01` + JPEG (≤ 2 MB), in parallel with audio.
+9. While held, stream `0x03` + ADPCM in chunks of any size. Do not buffer until release.
+10. On release: send `turn_end` with the matching `turn` and `t_release_ms`.
 
-inline void queueHazardCues(int level, const char *dir, void (*enqueue)(const char *)) {
-  enqueue("hazard_1");
-  if (level < 2) return;
-  if (dir) {
-    if (!strcmp(dir, "left"))        enqueue("dir_left");
-    else if (!strcmp(dir, "center")) enqueue("dir_center");
-    else if (!strcmp(dir, "right"))  enqueue("dir_right");
-  }
-  if (level >= 3) enqueue("stop_now");
-}
-```
+**Playback**
 
-Trong `audio_service.cpp`, thêm `#include "hazard_cues.h"` cạnh các include khác. Thay hàm `hHazard` hiện có bằng đoạn dưới. Giữ đăng ký callback và hàng đợi `pqUrgent` sẵn có.
+11. On `reply`, play all `cues` from flash immediately, then the `0x02` blocks that follow, then `reply_end`.
+12. Play strictly in arrival order (section 4.2). Buffer `preroll_s` (0.2 s) before the first block.
+13. Send `played` (`first_byte_ms`, `first_audio_ms`) after every turn with audio.
 
-```cpp
-static void hHazard(int level, const char *dir, const char *kind) {
-  // Server da chong lam phien — kinh phat MOI khung nhan duoc.
-  if (level < 1) level = 1;
-  if (level > 3) level = 3;
-  Serial.printf("<< HAZARD muc %d, %s, %s\n", level, dir, kind);
-  queueHazardCues(level, dir, pqUrgent);
-}
-```
+**Warnings**
 
-Mã nguồn cục bộ đã biên dịch cho ESP32-S3 và kiểm tra thứ tự clip. Chưa nạp kính hoặc đo loa thật. Khi thu giọng hoặc hàng đợi đầy, câu cảnh báo có thể chậm hoặc thiếu clip. Chạy thử bộ chọn âm từ thư mục gốc repo firmware bằng các lệnh sau.
+14. A warning can arrive between two `0x02` blocks. Queue it as urgent at once.
 
-```bash
-out=$(mktemp -d)
-g++ -std=c++11 -Itest/host test/hazard_cues_check.cpp src/audio/adpcm_codec.cpp -o "$out/hazard_cues_check"
-"$out/hazard_cues_check"
-```
+**Live**
 
-## Cập nhật 15/12/2026 cho bản mã nguồn cục bộ
+15. Do exactly what the latest command says (`cam`, `capture`, `cue`, `end`); send `0x04` + JPEG (section 6).
 
-- **Giữ nguyên `WS /v2/session`, token và loại khung.** Khóa Goong nằm trên máy chủ. Không thêm khóa hoặc endpoint Goong trên kính.
-- Lời xác nhận điểm đến đi qua audio `0x02`. Báo `played` khi đã phát xong. Người dùng xác nhận, đổi địa chỉ hoặc hủy bằng một lượt nói mới trên cùng phiên. Không suy ra đồng ý từ `played`. Không tự bật camera vì vừa nghe tên địa điểm. Chờ lệnh `cam`.
-- Đọc `mode`, `size`, `fps` và `quality` từ từng lệnh `cam`. Cảnh báo trên kính mặc định QVGA 15 fps q15, tìm đồ VGA 12 fps q12, đọc chữ và thử lại tiền VGA 5 fps q12. Tăng cỡ ảnh tự động trên trình duyệt không làm thay đổi lệnh gửi kính.
-- **Nếu dùng Android mới để cấp Wi-Fi ngoại tuyến**, tên BLE trong dữ liệu quét phải trùng mã kính đã ghép, ví dụ `glasses-001234`. Quảng bá kèm UUID dịch vụ NUS `6e400001-b5a3-f393-e0a9-e50e24dcca9e`. Nếu dùng mạng cài đặt, `GET http://192.168.4.1/wifi/status` phải trả `device_id` khớp ở cấp gốc, ví dụ `{"device_id":"glasses-001234"}`. Khi mã khớp ứng dụng mới gửi `POST /wifi/config` tới kính với `ssid` và `password`. Phản hồi thành công là `{"ok":true}` sau khi lưu.
-- Chưa triển khai bản sửa này, cài APK hay thử firmware thật. Các mốc lịch sử dưới đây phản ánh bản tại ngày ghi nhận.
+**Disconnects**
 
-## 0. Ghi nhận ngày 10/12/2026
-
-Server thật (`wss://api.visioncare-host.uk/v2/session`) đã chạy bản mới. **Không bắt buộc sửa hay nạp lại firmware**: khung và mã giữ nguyên,
-firmware 2.1.0 đang xử lý được hết (đã đối chiếu mã nguồn, **chưa thử trên kính thật**).
-
-### 0.1 Đổi gì
-
-| Việc | Trước | Bây giờ | Kính cần làm |
-|---|---|---|---|
-| Cảnh báo vật cản | `cam qvga` 8 fps | `cam qvga` **15 fps**, quality 15 | Không. Firmware đã có trần 15. Cần đo fps thật gửi được (0.2) |
-| Trần khung live ở server | 15 fps, khung tới sát nhau bị bỏ | 60 fps, chỉ chống dội | Không |
-| **Tìm đồ** ("tìm cái cốc") | chụp một ảnh rồi trả lời | **live**: `cam vga 12 fps`, server đọc hướng dẫn liên tục | Không (mục 6.2) |
-| Tên vật trong `hazard.kind` | 14 loại | **20 loại**, `hydrant` đổi thành `fire_hydrant` (mục 6) | Không, nếu chỉ in ra log. Chuỗi dài nhất 19 ký tự |
-| "Phía trước có vật cản không?" | | trả lời **bằng lời**, `reply.live: null`; cảnh báo đang chạy thì vẫn chạy | Không |
-| Lệnh bật cảnh báo | cue `nav_alert_on` | đọc câu "Đã bật cảnh báo vật cản." bằng audio | Không |
-| Đọc chữ chụp ảnh nét | | `cue hold_still` → `capture` → `cue shutter` | Không |
-| Chỉ đường | mở Google Maps trên điện thoại | server tự dẫn: đọc "rẽ trái…" qua `0x02` và tự bật cảnh báo (mục 17.2) | Không. Điện thoại cần app mới |
-| Đặt xe | có | **đã gỡ**; server không còn gửi cue `ask_ride_destination` | Không. Clip thừa trong flash không sao, `cue_version` vẫn là 2 |
-| `cam.mode` (`"nav"` / `"ocr"`) | | server gửi kèm mọi `cam` | Firmware ưu tiên `mode`. Khi máy chủ cũ không gửi trường này, kính dùng `reply.live` rồi mới xét cỡ ảnh. |
-
-### 0.2 Thử theo thứ tự
-
-Mở Serial. Gõ `v` để in trạng thái phiên và live (`da gui N khung 0x04, bo M`). Gắn kính **đúng góc định đeo thật**.
-
-| # | Làm | Đạt khi |
-|---|---|---|
-| 1 | Nói "bật cảnh báo vật cản" | Nghe "Đã bật cảnh báo vật cản."; Serial: `QVGA, 15 fps, nen 15` |
-| 2 | Để chạy, gõ `v` hai lần cách nhau 10 s | Ghi lại fps thật = (N sau − N trước) / 10, và số khung bỏ |
-| 3 | Đi ngoài đường vài phút, có người và xe phía trước | Có bíp. Ghi lại lúc nào **báo oan** và lúc nào **sót** |
-| 4 | Đang cảnh báo, bấm nút hỏi "mấy giờ rồi" | Trả lời được, cảnh báo không tắt |
-| 5 | Hỏi "phía trước có vật cản không" | Nghe câu trả lời bằng lời, cảnh báo vẫn chạy |
-| 6 | Nói "tắt cảnh báo" | Nhận `end`, camera live tắt |
-| 7 | Đặt cái cốc trên bàn, nói "tìm cái cốc", quay đầu chậm | Serial: `VGA, 12 fps`; nghe "Lệch trái." / "Lệch phải." …; kết thúc theo `end`. Vật ở giữa hình chưa cho biết khoảng cách |
-| 8 | Đang tìm đồ thì bấm nút | Tìm đồ dừng, lượt mới chạy bình thường |
-| 9 | Bật cảnh báo, rồi tìm đồ | Tìm xong, cảnh báo tự bật lại (`cam qvga 15`) |
-| 10 | Nói "đọc chữ", đưa trang giấy ra | Nghe hướng dẫn căn, có tiếng chụp, đọc nội dung |
-| 11 | "Chỉ đường đến <nơi gần đó>" (cần app Android mới, quyền vị trí "Cho phép mọi lúc") | Nghe chỉ hướng và cảnh báo tự bật; "dừng chỉ đường" thì nhận `end` |
-
-Báo lại: giờ thử, câu đã nói, log Serial, fps thật ở bước 2, camera chúc xuống bao nhiêu độ, góc nhìn ghi trên ống kính.
-
-Đã biết trước:
-- Nói "dừng đi" có thể bị nghe thành "rừng đi" và **bật** cảnh báo thay vì tắt. Dùng "tắt cảnh báo".
-- Tìm đồ còn hay sót (đo trên ảnh có sẵn: đúng 41/108, nhầm 3/108).
-- Cảnh báo vật cản chỉ hỗ trợ thêm, người thử vẫn cần gậy hoặc người đi cùng.
-- Trong thời gian thử, server **lưu 1 ảnh mỗi giây** của các phiên live để xem lại.
-
-### 0.3 Vẫn còn hiệu lực từ 09/12
-
-1. **`played` bắt buộc cho MỌI `reply` có audio, kể cả `result-*` và `result-phone-*`** (mục 7, 17.3). Server chỉ đọc dòng tin sau khi kính
-   báo `played` của dòng trước; không gửi thì chờ (độ dài câu + 10 s) rồi bỏ phần còn lại. Phát bị cắt giữa chừng thì gửi `"aborted":true`.
-2. **Token riêng từng kính là bắt buộc** để nhận báo tin, cuộc gọi đến và dẫn đường (mục 2, 17).
-3. **Ảnh `capture` (mục 6.1):** trả đúng một JPEG rộng **≥ 90 % cỡ xin** bằng khung `0x04`, trong ~12 s.
-4. **Làm theo `cam` / `hazard` / `end` bất cứ lúc nào**, kể cả khi không có lượt nói trước đó.
-5. Gọi và nhắn đi qua SIM điện thoại (mục 17.1).
-6. `reply` có thể đến không do bấm nút (`result-*`, `result-phone-*`): không coi là trả lời cho lượt gần nhất.
-7. **Đường lên là chỗ nghẽn** (mục 12.1): đo 08/12, `turn_end` tới server trễ 5–8 s vì ảnh `0x01` lớn gửi trước giữ cả audio.
-
-## 1. Checklist việc kính phải làm (theo thứ tự)
-
-**Bật máy**
-1. Nạp token từ NVS (mục 2). Không biên dịch cứng, không in ra log/serial, không đặt trong URL.
-2. Khai `cue_version` = giá trị trong `assets/cues/manifest.json` của bộ clip đang nằm trong flash (mục 7).
-
-**Kết nối**
-3. Mở `wss://api.visioncare-host.uk/v2/session` (TLS, cổng 443). Server `accept` trước rồi mới kiểm `hello`, nên
-   **luôn đọc mã đóng WS**, không dựa vào HTTP status.
-4. Gửi `hello` làm khung đầu tiên trong **10 s** (kèm token). Chờ `hello_ok` rồi mới được gửi `turn_start`.
-5. Gửi `ping` mỗi **25 s**, kể cả khi rảnh. Server đóng 1001 sau **60 s** không nhận khung ứng dụng.
-6. **Giữ socket mở**, không mở lại mỗi lượt.
-
-**Bấm nút -> nhả nút (một lượt)**
-7. Bấm: dừng mọi thứ đang phát, gửi `turn_start` (`turn` = id kính tự sinh, `t_press_ms` = `millis()`).
-   Server huỷ lượt trước và lệnh điện thoại đang chờ (mục 5).
-8. Gửi ngay ảnh lượt `0x01` + JPEG (<= 2 MB), song song với audio.
-9. Trong lúc giữ nút, stream audio `0x03` + ADPCM theo từng mảnh (mọi cỡ), không gom đến lúc nhả.
-10. Nhả: gửi `turn_end` (`turn` khớp, `t_release_ms`).
-
-**Phát audio theo hàng đợi**
-11. Nhận `reply` -> phát mọi `cues` từ flash ngay (clip không qua mạng) -> các khối `0x02` đến sau đó -> `reply_end`.
-12. Phát **tuần tự đúng thứ tự nhận**: server đã xếp hàng, kính không cần tự trộn (mục 4.2). Dựng đệm `preroll_s` (0,2 s) trước
-    khi phát khối đầu.
-13. Báo `played` (`first_byte_ms`, `first_audio_ms`) sau mỗi lượt có audio.
-
-**Hazard (chỉ đường)**
-14. Khung `hazard` có thể đến giữa hai khối `0x02`. Đưa chuỗi bíp và lời vào hàng khẩn ngay, không chờ `reply_end`.
-
-**Live (OCR / chỉ đường)**
-15. Chỉ làm đúng lệnh vừa nhận (`cam`, `capture`, `cue`, `end`); gửi khung `0x04` + JPEG (mục 6).
-
-**Rớt mạng / mở lại**
-16. Socket rớt: dừng phát, tắt camera live, bỏ lượt dở, mở lại theo backoff 0,5 -> 1 -> 2 -> 4 -> 8 s (trần 8 s, nhiễu
-    +-20%, thành công thì về 0,5 s). Sau khi mở lại gửi `hello` mới. Nhận `4000` thì **không** tự mở lại (mục 9).
+16. On a drop: stop playback and live camera, abandon the turn, reconnect with backoff 0.5 → 1 → 2 → 4 → 8 s (±20 %, reset on success), send a new `hello`. After close code 4000, do **not** reconnect.
 
 ## 2. Token
 
-- Server đọc từ `VISIONCARE_DEVICE_CLIENT_TOKEN`; đây là token **kính** cho MỌI endpoint kính (HTTP và WS), kể cả `localhost`
-  (qua Cloudflare tunnel mọi request đều tới từ 127.0.0.1).
-- Cách gửi: trường `token` trong `hello`, hoặc header `Authorization: Bearer <token>` (cũng nhận `X-Device-Token: <token>`)
-  lúc bắt tay. Server chỉ dùng header khi `token` trong `hello` rỗng. So bằng `hmac.compare_digest`.
-- Server chưa cấu hình token: HTTP **503**, WS đóng **4401**. Thiếu/sai token: HTTP **401**, WS đóng **4401**.
-- Có hai loại token. **Token dùng chung**: `device` do kính tự khai, chỉ đủ cho lượt lệnh/live. **Token riêng từng kính**: ràng buộc
-  với `device_id`, bắt buộc để gọi điện/nhắn tin/khẩn cấp (mục 16); cấp bằng `python tools/device_token.py add <device_id>` (in đúng một
-  lần, server chỉ giữ sha256), nạp vào NVS của kính đó.
+- Sent in `hello.token` (a `Authorization: Bearer` header is also accepted).
+- Missing or wrong token closes the socket with 4401.
+- A shared token covers questions and live mode. A per-device token, bound to the device id, is required for incoming-message and call announcements and navigation.
 
-## 3. Khung kính -> server
+## 3. Frames: glasses → server
 
-Khung text là JSON UTF-8; khung binary có **byte đầu là loại**. Mọi khung WS tối đa ~2,1 MB (`--ws-max-size 2100000`; quá thì
-server đóng 1009 hoặc trả `error too_large`).
+Text frames are UTF-8 JSON. The first byte of a binary frame is its type.
 
-| Khung | Nội dung | Ghi chú |
+| Frame | Content | Notes |
 |---|---|---|
-| text `hello` | `{"t":"hello","device":"glasses-123","token":"...","cue_version":2,"fw":"1.0.3","accept":"ima_adpcm"}` | Khung đầu tiên, trong 10 s. `device` cắt ở 64 ký tự (rỗng -> id mặc định của server). `fw`, `accept` chỉ ghi log. Sai/thiếu -> `error bad_frame` + đóng 4400; sai token -> đóng 4401. `hello` gửi lặp sau đó bị bỏ qua. |
-| text `turn_start` | `{"t":"turn_start","turn":"<id>","t_press_ms":123456}` | Bấm nút. `turn` là chuỗi do kính sinh. Huỷ lượt đang chạy (mục 5). Vượt `DEVICE_TURNS_PER_MIN` (30/phút) -> `error rate_limited`, lượt bị bỏ, các khung ảnh/audio sau đó bị bỏ lặng lẽ. |
-| binary `0x01` + JPEG | ảnh của lượt | Sau `turn_start`. Trần 2 MB (`DEVICE_MAX_IMAGE_BYTES`) -> `error too_large`. Không có lượt đang chạy thì bị bỏ lặng lẽ. |
-| binary `0x03` + ADPCM | audio lượt | IMA ADPCM 4-bit, mono, 16 kHz, khối 256 byte, không header RIFF (mục 10). Trần 30 s (`DEVICE_MAX_AUDIO_S`): vượt thì một `error too_large` rồi bỏ phần còn lại. |
-| text `turn_end` | `{"t":"turn_end","turn":"<id>","t_release_ms":125000}` | Nhả nút. `turn` không khớp lượt đang chạy thì bị bỏ qua. |
-| binary `0x04` + JPEG | khung live | Chỉ có nghĩa khi live đang bật; ngoài live bị bỏ. Trần 700 KB từ 17/12 (`LIVE_MAX_FRAME_BYTES`), trần 60 fps (`LIVE_MAX_FPS`, chỉ chống dội), khung dư bị bỏ. |
-| text `cancel` | `{"t":"cancel"}` | Huỷ lượt, live OCR và lệnh điện thoại đang chờ. Live **nav** vẫn chạy. |
-| text `played` | `{"t":"played","turn":"<id>","first_byte_ms":412,"first_audio_ms":455}` | Mốc phát (mục 7). |
-| text `ping` | `{"t":"ping"}` | Server trả `pong`. |
+| text `hello` | See above | First frame, within 10 s |
+| text `turn_start` | `{"t":"turn_start","turn":"<id>","t_press_ms":123456}` | Limit 30 turns per minute |
+| binary `0x01` + JPEG | Photo for the turn | After `turn_start`, ≤ 2 MB |
+| binary `0x03` + ADPCM | Turn audio | Section 10. Limit 30 s |
+| text `turn_end` | `{"t":"turn_end","turn":"<id>","t_release_ms":125000}` | Ignored if `turn` does not match |
+| binary `0x04` + JPEG | Live frame | Only meaningful while live is on |
+| text `cancel` | `{"t":"cancel"}` | Cancels turn and live OCR; `nav` keeps running |
+| text `played` | `{"t":"played","turn":"<id>","first_byte_ms":412,"first_audio_ms":455}` | Section 7 |
+| text `ping` | `{"t":"ping"}` | Server answers `pong` |
 
-Text sai JSON/thiếu `t`/loại lạ, binary rỗng/loại lạ -> `{"t":"error","code":"bad_frame"}`, kết nối **vẫn mở**.
+Malformed or unknown frames get `{"t":"error","code":"bad_frame"}`; the connection stays open.
 
-## 4. Khung server -> kính
+## 4. Frames: server → glasses
 
-| Khung | Nội dung | Ghi chú |
+| Frame | Content | Notes |
 |---|---|---|
-| text `hello_ok` | `{"t":"hello_ok","session":"a1b2c3d4e5f6","cue_version":2,"ping_s":25}` | `cue_version` là bản cue của server. |
-| text `reply` | `{"t":"reply","turn":"<id>","cues":["received"],"live":null,"audio":{...},"stt":"mấy giờ rồi","intent":"chat"}` | `stt`, `intent` chỉ để gỡ lỗi (mục 7.2). Gửi **ngay** khi có kết quả, trước audio. `live` là `"ocr"`, `"nav"` hoặc `null`. `audio` là `null` khi chỉ có cue, nếu không `{"format":"ima_adpcm;rate=16000;channels=1;block=256","sample_rate":16000,"preroll_s":0.2}`. |
-| binary `0x02` + ADPCM | khối audio | Bội số của 256 byte. |
-| text `reply_end` | `{"t":"reply_end","turn":"<id>","text":"Bây giờ là 2 giờ chiều."}` | Hết audio của `reply` đó. `text` = câu server đã đọc, chỉ để gỡ lỗi (mục 7.2). |
-| text `cam` / `capture` / `cue` / `hazard` / `end` | khung live | Mục 6. |
-| text `pong` | `{"t":"pong"}` | |
-| text `error` | `{"t":"error","code":"rate_limited"\|"too_large"\|"bad_frame"}` | Kết nối giữ nguyên. |
+| text `hello_ok` | `{"t":"hello_ok","session":"…","cue_version":2,"ping_s":25}` | |
+| text `reply` | `{"t":"reply","turn":"<id>","cues":["received"],"live":null,"audio":{…}}` | Sent before the audio. `live` is `"ocr"`, `"nav"` or `null`; `audio` is `null` for cue-only replies |
+| binary `0x02` + ADPCM | Audio blocks | Multiples of 256 bytes |
+| text `reply_end` | `{"t":"reply_end","turn":"<id>"}` | End of that reply's audio |
+| text `cam` / `capture` / `cue` / `end` | Live control | Section 6 |
+| text `error` | `rate_limited` / `too_large` / `bad_frame` | Connection stays open |
 
-**Mọi khung text server gửi cho kính (không bật `debug`) ngắn hơn 1536 byte** ở đường lượt lệnh; trường lạ thì kính bỏ qua.
+Server text frames are under 1536 bytes; ignore unknown fields. If no speech was recognised, `reply` carries `cues:["no_speech"]` and `audio:null`. If the device's `cue_version` is older than the server's, `cues` is empty and the cue is spoken in the audio.
 
-**Lượt không nghe ra tiếng nói**: `reply` có `cues:["no_speech"]`, `audio:null`, `stt:""`, rồi `reply_end`; không có khối `0x02` nào. Kính
-phải phát clip `no_speech` từ flash. Đây không phải lỗi giao thức. (Bấm không nói khi đang phát nhạc/chỉ đường thì là "dừng", mục 5.)
+### 4.1 Server-initiated `result-*`
+Results from the phone (call placed, message sent, permission errors, incoming messages) arrive as ordinary `reply` … `reply_end` with `turn` = `result-<id>` (`.1`, `.2` for further sentences). Play them and report `played`; do not treat them as the answer to the last button press.
 
-Kính có `cue_version` thấp hơn server: `reply.cues` là `[]` và cue được **đọc thành tiếng** trong audio (kính cũ vẫn nghe đủ).
+### 4.2 Audio queue
+The server keeps **one ordered `0x02` channel** per session and sends each sentence completely before the next, so the device only plays in arrival order. Speech from live mode has no `reply` / `reply_end` around it. `turn_start`, `cancel`, a closed socket or a replacing session drop unfinished `result-*` sentences.
 
-### 4.1 Khung `result-*` do server chủ động đẩy
+## 5. Read-back, cancel, confirmation
 
-Lệnh làn D có cửa sổ huỷ (nhắn SMS, phát nhạc, khẩn cấp) được đọc lại trước khi gửi (mục 5).
-Khi đã khớp rõ tên trong danh bạ SIM đồng bộ, lệnh gọi gửi ngay và đọc kết quả trong lượt hiện tại.
-Trong lúc SIM đổ chuông, kính nghe hướng dẫn “Nói nghe máy để nghe.” Lệnh nghe hoặc từ chối gửi ngay
-và đọc theo kết quả điện thoại. Khi
-điện thoại báo kết quả (thành công, `MULTIPLE_CONTACTS_FOUND`, `CONTACT_NOT_FOUND`, lỗi quyền...) server đẩy **một lượt trả lời
-kính không yêu cầu** xuống đúng socket, cùng dạng với lượt thường:
+For commands with side effects (calls, emergency, directions):
 
-```
-{"t":"reply","turn":"result-<request_id>","cues":[],"live":null,"audio":{...}}
-0x02 ...
-{"t":"reply_end","turn":"result-<request_id>"}
-```
+1. The server reads the command back as normal audio.
+2. A cancel window runs while that sentence plays. If the audio never reaches the device, the command never runs.
+3. A button press, `cancel` or a dropped socket within the window cancels it.
+4. When unsure, the server asks a question; the wearer answers with the next turn. It waits up to 90 s.
+5. **Pressing without speaking** during music, navigation or warnings means "stop" if held under 800 ms (server default). Send `t_press_ms` and `t_release_ms` from the same clock. A longer silent hold returns `no_speech`.
 
-Kết quả nhiều câu thì các câu sau mang `turn` = `result-<request_id>.1`, `.2`... Kính xử lý như mọi `reply` (phát, có thể báo
-`played`) và **không** coi đó là trả lời cho lượt bấm gần nhất. Thông báo trạng thái dẫn đường đi qua
-`result-*` như mọi lệnh khác (dẫn đường không còn là live). Kính chỉ dùng HTTP (`/v2/turn`, `/process`) không có phiên WS nên **không nhận được** khung này
-và không nghe kết quả lệnh.
+## 6. Live: reading, finding, obstacle warnings
 
-### 4.2 Hàng đợi audio theo phiên
+Live runs on the same socket. Commands may arrive after `reply_end` or while idle.
 
-Server giữ **MỘT kênh audio `0x02` có thứ tự** cho mỗi phiên. Mỗi câu (`reply`...`reply_end` của lượt, câu `result-*`, câu nói của
-chỉ đường live, câu đọc chữ của OCR live, cue đọc thay clip cho kính cũ) được gửi **trọn câu** rồi mới tới câu sau, FIFO. Hai câu
-không bao giờ xen khối `0x02` vào nhau, nên kính chỉ phát tuần tự theo thứ tự nhận.
-
-- Câu của live (nav/OCR/cue đọc thay clip) **không có** `reply`/`reply_end` bao quanh: chỉ là khối `0x02` liên tục, hết câu thì
-  ngừng đến. Phát hết đệm rồi đợi khối kế.
-- Chỉ **khung JSON** không xếp hàng. Hazard mức >= 2 tới ngay và **ngắt** câu nói của chỉ đường đang gửi (khối `0x02` ngừng giữa
-  chừng, câu được đọc lại đầy đủ khi yên ~1,5 s). Kính nên cho phép phát cụt, không coi là lỗi.
-- `turn_start`, `cancel`, đóng socket hoặc phiên thay thế **bỏ** câu `result-*` đang phát dở và các câu chưa đọc.
-
-## 5. Đọc lại lệnh, bấm huỷ, xác nhận "...phải không?"
-
-Với lệnh có tác dụng phụ (gọi điện, khẩn cấp, gửi chỉ đường về điện thoại):
-
-1. **Đọc lại**: server trả `reply` + audio đọc lại ("Đang gọi cho mẹ.", khẩn cấp: "Đang gọi người thân khẩn cấp, bấm nút để huỷ.").
-   Kính phát ngay như mọi audio.
-2. **Cửa sổ huỷ**: đồng hồ đếm từ lúc **khối `0x02` đầu tiên của câu đọc lại rời server** (không phải lúc route xong), dài bằng thời
-   gian đọc câu + đệm đầu phát + 0,15 s biên + 0,4 s TTS. Thực đo E2E: nhả nút -> lệnh tới điện thoại 2,4–3,7 s, phần lớn là thời
-   gian đọc lại. Audio đọc lại chưa tới kính thì lệnh **không bao giờ chạy** (fail closed).
-3. **Huỷ**: trong cửa sổ đó, bấm nút (`turn_start`), gửi `cancel`, hoặc đóng socket đều huỷ lệnh; lệnh không được gửi tới điện thoại.
-   Kính không phải làm gì thêm ngoài việc gửi đúng khung. Rớt mạng giữa chừng cũng huỷ.
-4. **Nghi ngờ thì hỏi lại**: khi server chưa đủ chắc, nó trả "Gọi cho mẹ phải không?" và chưa chạy gì. Với kính đây là một `reply` bình
-   thường; người dùng trả lời bằng **lượt kế tiếp** ("đúng", "có", "không", "thôi"...).
-   Máy chủ giữ câu hỏi xác nhận hoặc hỏi thêm thông tin tối đa 90 giây. Kính gửi nguyên lời người dùng.
-   "Điểm hai" dùng để chọn giữa hai địa điểm. Nếu chỉ có một điểm, cần lời xác nhận rõ như "Đúng rồi".
-5. **Bấm nút không nói** khi đang phát nhạc, chỉ đường hoặc cảnh báo chỉ dừng nếu thời gian bấm dưới 800 ms theo cấu hình mặc định.
-   Gửi `t_press_ms` và `t_release_ms` từ cùng đồng hồ. Giữ lâu hơn mà không có lời sẽ nhận `no_speech`.
-   Bấm rồi nói thì lượt được phân loại bình thường.
-
-## 6. Live: đọc chữ, tìm đồ và cảnh báo vật cản (nav)
-
-Live chạy **trên chính socket này**. Lệnh `cam` có thể đến sau `reply_end` hoặc khi đã có tuyến và kính đang rảnh. Kính làm theo lệnh vừa nhận.
-
-| Khung | Ý nghĩa |
+| Frame | Meaning |
 |---|---|
-| `{"t":"cam","size":"qxga","fps":3,"quality":10,"mode":"ocr"}` | đặt camera rồi gửi `0x04` liên tục tới khi nhận `end`. Từ 17/12: đọc chữ `qxga` 3 fps q10 (kính không khai camera nhận `uxga`), tìm đồ `uxga` 4 fps q12, nav `qvga` 15 fps q15, thử lại tiền `vga` 5 fps q12 |
-| `{"t":"capture","size":"uxga"}` | chụp **một** ảnh theo `size`, gửi lại bằng `0x04` (quy tắc ở mục 6.1) |
-| `{"t":"cue","id":"hold_still"}` | phát clip cue từ flash. Từ 17/12 OCR chỉ còn `hold_still` một lần trước loạt ảnh (không còn cue căn chữ) |
-| `{"t":"hazard",…}` — **không còn gửi từ 17/12** (thay bằng clip `0x05`/`0x02`) | Trước đây: phát một `hazard_1` (80 ms). Mức 2 và 3 thêm hướng. Mức 3 thêm `stop_now` kể cả khi thiếu hướng. Xem bảng ngày 16/12 ở đầu tài liệu. |
-| `{"t":"end"}` | kết thúc live: dừng gửi `0x04`, tắt camera live |
+| `{"t":"cam","size":"qxga","fps":3,"quality":10,"mode":"ocr"}` | Configure the camera and send `0x04` until `end`. Typical: reading `qxga` 3 fps, finding `uxga` 4 fps, warnings `qvga` 15 fps, banknote retry `vga` 5 fps |
+| `{"t":"capture","size":"uxga"}` | Take **one** still at `size` (section 6.1) |
+| `{"t":"cue","id":"hold_still"}` | Play a clip from flash |
+| `{"t":"end"}` | Stop sending `0x04`, release the camera |
 
-Clip cảnh báo nói tên vật do bộ dò `obstacle` trả về; các loại có thể gặp: `stop_sign`, `person`, `bicycle`, `bus`, `truck`, `car`, `motorbike`, `reflective_cone`, `ashcan`, `warning_column`, `spherical_roadblock`, `pole`, `dog`, `tricycle`, `fire_hydrant`, `chair`, `bench`, `plant`, `traffic_light`, `parking_meter`. Danh sách phụ thuộc mô hình trên máy chủ.
+**`nav` survives new turns:** `turn_start` and `cancel` do not stop it. It ends on `end`, socket close or a replacing session. **`ocr` is cancelled by a new turn.** `ocr` started during navigation temporarily replaces `nav`; the server restores it afterwards.
 
-### 6.1 Ảnh `capture`
+### 6.1 `capture` stills
+- Sizes: `qvga` 320×240, `vga` 640×480, `svga` 800×600, `xga` 1024×768, `sxga` 1280×1024, `uxga` 1600×1200, `qxga` 2048×1536.
+- The server treats a `0x04` frame as the still only if its width is ≥ 0.9 × the requested width, and waits about 12 s.
+- Stop live frames while capturing, then pause about 300 ms after sending. If capture fails, do not resend an old image.
 
-> Từ 17/12 server không dùng `capture` cho đọc chữ nữa (đọc chữ = loạt `cam qxga 3 fps`, xem mục 17/12). Giữ `capture` chỉ để tương thích; trần khung `0x04` nay là **700 KB**, cỡ có thêm `qxga` 2048×1536.
+### 6.2 Finding objects
+To the device this is an `ocr` live session with a different frame rate. Guidance arrives as `0x02` audio without `reply` / `reply_end`, and ends with `end`.
 
-- `size` là một trong `qvga` 320×240, `vga` 640×480, `svga` 800×600, `xga` 1024×768, `sxga` 1280×1024, `uxga` 1600×1200, `qxga` 2048×1536 (17/12, chỉ khi kính khai `camera.max`). Server chọn cỡ nhỏ
-  nhất đủ nét cho chữ vừa thấy; kính gửi **đúng cỡ xin**.
-- Server chỉ nhận khung `0x04` có **bề rộng ≥ 0,9 × bề rộng của `size`** làm ảnh nét; khung nhỏ hơn bị coi là khung live thường. Không gửi ảnh
-  nào trong `OCR_CAPTURE_WAIT_S` = 12 s thì server đọc ảnh của lượt hỏi (hoặc báo không đọc được).
-- Ảnh phải ≤ 700 KB từ 17/12 (`LIVE_MAX_FRAME_BYTES`; đo: UXGA q12 ~127 KB, ảnh nhiều chi tiết ~190 KB, QXGA q10 ~250–450 KB). Quá thì bị bỏ như khung live.
-- **Từ 09/12** trong lúc chờ ảnh nét server không áp trần fps và không để khung live nhỏ tới sau đè lên ảnh nét. Kính **không cần** giữ khoảng
-  cách với khung live, nhưng nên: ngừng gửi khung live khi bắt đầu chụp; sau khi gửi ảnh nét nhường ~300 ms rồi mới gửi lại khung live
-  (trang giả lập `demo-web/client.js` làm đúng vậy: `CAPTURE_GAP_MS` 120, `CAPTURE_HOLD_MS` 300).
-- Chụp hỏng thì đừng gửi lại ảnh cũ; để server hết 12 s hoặc nhận `end`.
-- Đọc chữ qua `capture`: server gửi `hold_still`, đợi câu hướng dẫn phát, rồi gửi `capture` và cue `shutter`. Với
-  `cue_version` 0, server chuyển lời hướng dẫn thành ADPCM qua TTS và phát tiếng chụp bằng clip có sẵn.
-- Sau ảnh nét server đọc rồi gửi khối `0x02` và `end`. Lời đọc có số được kèm câu "Có con số tôi đọc chưa chắc…" **chỉ khi** model tự chấm
-  độ chắc dưới 90/100 (trước 09/12 mọi câu có số đều bị kèm).
+## 7. Cue clips and `played`
 
-**Nav sống qua lượt mới.** `turn_start`/`cancel` KHÔNG dừng nav live: người dùng hỏi gì giữa đường vẫn được cảnh báo vật cản. Nav
-chỉ kết thúc khi `end` (người dùng nói/bấm dừng chỉ đường, `alert_off`), socket đóng, hoặc phiên thay thế.
-**OCR live thì bị lượt mới huỷ** (dừng gửi `0x04` khi bấm nút hoặc khi nhận `end`). OCR mở giữa lúc đang chỉ đường **tạm thay** nav
-(kính chỉ có một phiên live); OCR xong server tự dựng lại nav (kính nhận lại `cam` của nav).
+- `assets/cues/` holds one `<id>.wav` per clip (IMA ADPCM, 16 kHz mono, 256-byte blocks) plus `manifest.json` with `cue_version` and each file's sha256.
+- Verify against the manifest when generating flash data and declare its `cue_version` in `hello`.
+- `played` carries `first_byte_ms` (first audio byte received) and `first_audio_ms` (first sound), on the device's `millis()` clock.
 
-`cam.mode` nhận `nav` hoặc `ocr`. Firmware hỗ trợ trường này dùng `mode` để chọn vòng đời live và
-chính sách nút bấm, còn `size` chỉ dùng để đặt cỡ cảm biến. Khi server cũ thiếu `mode`, firmware
-giữ suy luận cũ từ trạng thái reply và kích thước. VH mặc định giữ `qvga`/15 fps/q15 cho nav để tương thích
-firmware hiện tại. Sau khi nạp firmware hiểu `mode`, có thể chọn `HAZARD_CAM_SIZE=vga` (q12),
-`HAZARD_CAM_FPS` theo cấu hình. OCR giữ VGA/5 fps/q12.
-Khi kiểm tra kính đã nạp firmware mới, thử bật lại nav với `cam.mode = "nav"` và ảnh VGA sau khi đọc chữ, rồi bấm nút hỏi giờ. Kính phải tiếp tục gửi ảnh cảnh báo.
+### 7.1 Diagnostics in `hello`
+`hello` may include `uptime_ms`, `reset_reason`, `wifi_drops`, `last_wifi_reason`, `rssi` and `fw`. They are only recorded.
 
-Chuỗi mẫu:
+### 7.2 Debug fields
+`reply` carries `stt` (what the server heard) and `intent`; `reply_end` carries `text` (what it said). Print them; never drive behaviour from them.
 
-```
--- chat --
-kính   {"t":"turn_start","turn":"t42","t_press_ms":10000} ; 0x01 <JPEG> ; 0x03 <ADPCM>... ; {"t":"turn_end","turn":"t42","t_release_ms":12300}
-server {"t":"reply","turn":"t42","cues":["received"],"live":null,"audio":{...}} ; 0x02... ; {"t":"reply_end","turn":"t42"}
-kính   {"t":"played","turn":"t42","first_byte_ms":13050,"first_audio_ms":13120}
+## 8. Legacy HTTP endpoints
 
--- gọi điện --
-server reply(t45, đọc lại "Đang gọi cho Nam.") ; 0x02... ; reply_end   ... cửa sổ huỷ ... lệnh tới điện thoại
-server {"t":"reply","turn":"result-9f1c...",...} ; 0x02... ; {"t":"reply_end","turn":"result-9f1c..."}   (server chủ động)
+`POST /process`, `POST /v2/image`, `POST /v2/turn` and `WS /v2/live` still exist on the server for older firmware. They have no server push and no `played`. This firmware does not use them.
 
--- OCR live --
-server reply(live:"ocr", cues:[]) ; reply_end ; cue(hold_still) ; {"t":"cam","size":"qxga","fps":3,"quality":10,"mode":"ocr"}   (17/12)
-kính   0x04 <JPEG 2048 px> ... 0x04 <JPEG 2048 px>      (không còn cue căn khung, không còn capture)
-server {"t":"end"} ; 0x02... (đọc ảnh nét nhất hoặc báo lý do chưa đọc được)
+## 9. WebSocket close codes
 
--- đọc tiền (đọc chắc, ~49 %): y như chat, không live --
-kính   {"t":"turn_start",...} ; 0x01 <JPEG UXGA buffer> ; 0x03 <ADPCM>... ; {"t":"turn_end",...}
-server {"t":"reply","turn":"t50","cues":[],"live":null,"audio":{...}} ; 0x02... ("50 nghìn đồng.") ; {"t":"reply_end","turn":"t50"}
-
--- đọc tiền — đọc lại (không chắc, ~50 %): một câu hướng dẫn rồi đọc lại đúng MỘT lần --
-server reply(live:"ocr", cues:[]) ; 0x02... ("Lùi ra xa một chút, để cả tờ tiền nằm giữa." | "Giữ yên tay." | "Đưa tờ tiền lại gần hơn một chút.") ; reply_end ; {"t":"cam","size":"vga","fps":5,"quality":12,"mode":"ocr"}
-kính   0x04 <VGA>...   (server bỏ khung trong MONEY_RETRY_SETTLE_S = 1,0 s đầu; lấy khung đầu tiên sau đó đủ nét, hết 3,0 s thì khung nét nhất; không có khung nào thì nói "vẫn chưa đọc chắc")
-server 0x02... ("50 nghìn đồng." | "Tôi vẫn chưa đọc chắc được tờ này.") ; {"t":"end"}
-(lượt mới/`turn_start`/socket đóng: huỷ như OCR live. Đang chỉ đường: live này tạm thay nav, xong server dựng lại nav. Không có WS (`/process`): chỉ nói câu hướng dẫn, không live.)
-
--- nav --
-server reply(live:"nav", cues:[], audio) ; 0x02... ("Đã bật cảnh báo vật cản.") ; reply_end ; {"t":"cam","size":"qvga","fps":15,"quality":15,"mode":"nav"}
-kính   0x04 <JPEG>...   server 0x05 <clip ADPCM "bíp + Ô tô bên trái."> (kính chưa khai urgent_audio nhận 0x02; không còn JSON hazard)
-kính   (bấm nút hỏi giờ: turn_start mới, nav vẫn chạy, clip cảnh báo vẫn tới — phát sau khi nhả)   server {"t":"end"} khi người dùng dừng
-```
-
-### 6.2 Tìm đồ (mới 10/12)
-
-"Tìm cái cốc", "chìa khoá của tôi đâu"… Với kính đây là một phiên **OCR live** (cùng vòng đời, cùng cách huỷ), chỉ khác fps:
-
-```
-server reply(live:"ocr", intent:"find") ; reply_end ; {"t":"cam","size":"uxga","fps":4,"quality":12,"mode":"ocr"}   (17/12; trước là vga 12 fps)
-kính   0x04 <UXGA>...
-server 0x02... ("Chưa thấy, xoay đầu chậm sang trái.") ... 0x02... ("Lệch phải.") ... 0x02... ("Ở giữa phía trước.")
-server 0x02... ("Ngay trước mặt, đưa tay ra.") ; {"t":"end"}
-```
-
-- Câu hướng dẫn là khối `0x02` **không có** `reply`/`reply_end`, cách nhau ít nhất 1,5 s. Không có `capture`.
-- Kết thúc: tìm thấy và đã ở gần, hoặc hết 40 s ("Hết thời gian tìm đồ."), rồi `end`.
-- Bấm nút thì huỷ: kính ngừng gửi `0x04`.
-- Đang cảnh báo vật cản: tìm đồ tạm thay, xong server tự gửi lại `cam` của nav.
-- Server chỉ dùng khung mới nhất và bỏ khung cũ hơn 0,35 s, nên mạng chậm thì hướng dẫn thưa đi.
-- Trần tự dừng OCR 45 s của firmware (`OCR_IDLE_MAX_MS`) dài hơn 40 s của server, không phải sửa.
-
-## 7. Cue clips và `played`
-
-- Clip nằm ở `assets/cues/`: một file `<id>.wav` mỗi mã cue (WAV IMA ADPCM 16 kHz mono, khối 256 byte) cùng `manifest.json`
-  `{"cue_version": N, "clips": {id: {"file","bytes","seconds","text","sha256"}}}`. Hiện `cue_version` = **2**, 30 clip:
-  `received`, `shutter`, `hazard_1..3` (với khung `hazard` chỉ dùng âm `hazard_1`), `system_busy`, `no_speech`, `no_image`; `ask_destination`, `ask_contact_name`,
-  `ask_song`, `phone_pending`, `emergency_started`; `ocr_start`, `look_left/right/up/down`, `look_around`,
-  `move_closer`, `move_away`, `hold_still`, `ocr_no_text`, `ocr_nothing_to_reread`; `dir_left/center/right`, `stop_now`,
-  `nav_alert_on`, `nav_alert_off`. `received` là tiếng "tíc" khi nhả nút.
-- Nạp flash theo manifest, kiểm `sha256`, khai `hello.cue_version` = giá trị trong manifest. Đổi chữ cue thì tăng `CUE_VERSION` và
-  sinh lại bằng `python tools/make_cue_clips.py --out assets/cues` (test `test_cue_manifest_complete` đỏ nếu quên).
-- `played` ghi đủ 4 mốc theo `millis()` của kính: `t_press_ms` (trong `turn_start`), `t_release_ms` (trong `turn_end`), `first_byte_ms`
-  (byte audio đầu tới kính), `first_audio_ms` (tiếng đầu ra loa). Server ghi mỗi lượt một dòng vào `<STORAGE_DIR>/metrics/turns.jsonl` và
-  thêm một dòng bổ sung khi `played` tới (ghép theo `turn`). Kính cứ gửi đủ mốc, kể cả với `result-*`.
-
-### 7.1 Thống kê sử dụng dùng `played` và `hello` (không đổi hợp đồng)
-
-- Server chốt "một lượt dùng" khi kính báo `played` cho lượt đó (cộng điện thoại báo kết quả với lệnh làn D). Không có `played` thì lượt
-  chốt `unconfirmed` sau độ dài audio + 10 s. `played` lặp lại cho cùng lượt bị bỏ qua. Firmware mới có thể thêm `"aborted":true` khi
-  phát bị cắt giữa chừng (`pqFlush`) — server tính lượt đó là `completed_early`; firmware cũ không gửi thì thôi.
-- `hello` có thể kèm (không bắt buộc) `uptime_ms`, `reset_reason`, `wifi_drops`, `last_wifi_reason`, `rssi` (số nguyên; `rssi` từ -127 tới 0)
-  và `fw`. Server chỉ dùng làm số chẩn đoán của phiên kết nối; giá trị sai kiểu/ngoài khoảng bị bỏ, không làm hỏng `hello`.
-- Server không ghi câu nói, ảnh, chữ đọc được, số tiền, tên/số điện thoại người thân vào thống kê; mã kính chỉ được AB lưu dưới dạng băm.
-
-### 7.2 Gỡ lỗi: kính in được server nghe gì, nói gì
-
-| Trường | Khung | Nội dung | Trần |
-|---|---|---|---|
-| `stt` | `reply` | chữ server nghe được từ `0x03` của lượt (`""` = không nghe ra, hoặc `result-*`) | 240 byte UTF-8 |
-| `intent` | `reply` | ý định server hiểu (`chat`, `ocr`, `money`, `contact_call`, ... ; `""` khi `no_speech`) | |
-| `text` | `reply_end` | các câu server đã đọc trong `reply` đó (`""` khi chỉ có cue) | 600 byte UTF-8 |
-
-Một dòng (không có xuống dòng), dài quá thì cắt và thêm `…`. `text` nằm ở `reply_end` vì `reply` đi trước khi câu trả lời được sinh xong.
-Lượt bị cắt (lượt mới, rớt mạng) thì không có `reply_end`. Chữ do live đọc (OCR) không có `reply_end`: muốn xem thì khai `hello.debug`
-(mục 15.2, khung `say`). Firmware: đọc bằng `jStr(j,"stt",...)`, `jStr(j,"intent",...)`, `jStr(j,"text",...)` với bộ đệm `static` >= 241,
-24 và 601 byte rồi in qua Serial. Không dùng ba trường này để điều khiển hành vi.
-
-Server ghi vào `storage/server.log`, mỗi lượt WS hai dòng cùng id lượt (`grep '<turn>' storage/server.log`):
-
-```
-v2 turn t7 | nghe='mấy giờ rồi' -> chat/A (model) | mức=(-27.4, -6.1) dBFS (rms, đỉnh) | audio=1.80s upload=1.95s ...
-v2 mốc t7 | turn_start 14:02:11.120 | ảnh +310ms (41230 B) | audio +330ms..+1900ms (14592 B) | turn_end +1950ms | reply +1990ms
-  | tiếng đầu +2600ms | reply_end +3900ms | giữ nút 1800ms, đường lên trễ thêm 150ms | nghe='mấy giờ rồi' | cues=-
-```
-
-(`v2 mốc` là một dòng; ở đây ngắt cho dễ đọc.) Mốc `+ms` tính từ lúc server nhận `turn_start`; `reply`/`tiếng đầu` là lúc server **gửi**.
-`đường lên trễ thêm` = (nhận `turn_end` − nhận `turn_start`) − (`t_release_ms` − `t_press_ms`): lớn thì ảnh/audio bị dồn ở WiFi, tunnel hoặc
-hàng gửi của kính, không phải server xử lý. `mức` rất thấp (rms dưới khoảng -50 dBFS) kèm `no_speech` thì kiểm mic. Các mốc cũng nằm trong
-`storage/metrics/turns.jsonl` (`server_ms`, `audio_rms_dbfs`, `audio_peak_dbfs`).
-
-## 8. Đường HTTP còn giữ
-
-Đều đòi token (`Authorization: Bearer`) và chịu cùng trần/rate limit như mục 11.
-
-| Endpoint | Việc | Lỗi |
+| Code | Meaning | Device action |
 |---|---|---|
-| `POST /process` | **đường cũ**: multipart `audio` (+ `image` tuỳ chọn), trả audio stream, luôn 200 (lỗi cũng thành câu nói). Chạy chung pipeline v2 (`single_shot`: OCR đọc thẳng ảnh, dẫn đường cần phiên WS có token riêng). Hợp đồng chi tiết: `docs/HUONG_DAN_SERVER.md` | 401, 413 (trước khi parse), 429, 503 |
-| `POST /v2/image` | ảnh lượt (header `X-Turn-Id`, `X-Device-Id`), 204 | 401, 413, 429, 503 |
-| `POST /v2/turn` | audio ADPCM chunked, trả audio; header `X-Cue`, `X-Live`, `X-Live-Token`; kính khai `X-Cue-Version` | 401, 429, 503 |
-| `WS /v2/live` | live theo token một lần (`X-Live-Token`) cho kính dùng HTTP | sai/thiếu token kính hoặc token phiên: **bắt tay thành công rồi đóng WS 4401** |
-| `GET /health` | kiểm sống, **không cần token** | |
+| `4000` | A newer session for this device replaced this one | Do not reconnect |
+| `4400` | First frame was not a valid `hello` | Fix firmware |
+| `4401` | Bad or missing token | Do not retry; report a configuration error |
+| `1001` | No application frame for 60 s | Reconnect with backoff |
+| `1009` | Frame too large | Fix firmware |
+| other / drop | | Reconnect with backoff |
 
-Các đường HTTP là dự phòng; không có kênh đẩy `result-*`, không có `played`.
+One socket per device.
 
-## 9. Mã đóng WebSocket
+## 10. Audio format
 
-| Mã | Ý nghĩa | Kính làm gì |
+Both directions: IMA ADPCM 4-bit, mono, **16 000 Hz**, **256-byte blocks** (505 samples, ~8 110 bytes/s), **no RIFF header**. Each block is self-contained. The device may send any chunk size; the server sends multiples of 256.
+
+## 11. Limits
+
+| Item | Limit | On excess |
 |---|---|---|
-| `4000` | phiên mới của cùng kính đã thay phiên này | không tự mở lại |
-| `4400` | khung đầu không phải `hello` hợp lệ, hoặc quá 10 s chưa có `hello` | sửa firmware |
-| `4401` | token sai/thiếu/server chưa cấu hình | không lặp lại; báo lỗi cấu hình |
-| `1001` | server đóng vì 60 s không nhận khung ứng dụng | mở lại theo backoff |
-| `1009` | khung quá lớn | sửa firmware |
-| khác / rớt mạng | | mở lại theo backoff |
+| Turn photo (`0x01`) | 2 MB | `error too_large` |
+| Turn audio | 30 s | Rest is dropped |
+| Live frame (`0x04`) | 700 KB, 60 fps | Frame dropped |
+| Turns per minute | 30 | `error rate_limited` |
 
-Mỗi kính chỉ một socket: phiên mới thay phiên cũ (đóng 4000 và huỷ sạch việc dở của phiên cũ).
+On `rate_limited`, tell the wearer with a local cue and wait; do not retry in a burst.
 
-## 10. Định dạng audio
+## 12. Latency
 
-Cả hai chiều (`0x03`, `0x02`): IMA ADPCM 4-bit, mono, **16 000 Hz**, **khối 256 byte** (505 mẫu/khối, ~8 110 byte/s), **không header
-RIFF/WAV**. Mỗi khối tự đủ (4 byte đầu giữ mẫu và chỉ số bước) nên giải mã từng khối được. Mảnh kính gửi cỡ tuỳ ý; mảnh server gửi
-luôn là bội số 256 byte. Trên WS luôn là ADPCM; MP3/PCM chỉ có ở đường HTTP cũ theo `RESPONSE_FORMAT`.
+- Keep the socket open; a TLS handshake per turn costs time.
+- Send the photo on the socket right after `turn_start`; the server waits at most 1.5 s for it after `turn_end`.
+- Stream audio while the wearer speaks so the server can start early.
+- A WebSocket sends frames in order, so a large photo delays the audio behind it. Keep the photo small.
 
-## 11. Các trần
-
-| Hạng mục | Giá trị | Biến | Khi vượt |
-|---|---|---|---|
-| Ảnh lượt (`0x01`, `/v2/image`) | 2 MB | `DEVICE_MAX_IMAGE_BYTES` | WS `error too_large`; HTTP 413 |
-| Audio một lượt | 30 s | `DEVICE_MAX_AUDIO_S` | WS một `error too_large`, bỏ phần còn lại |
-| Khung live (`0x04`) | 700 KB (từ 17/12), 60 fps | `LIVE_MAX_FRAME_BYTES`, `LIVE_MAX_FPS` | bỏ khung |
-| Lượt/phút | 30 | `DEVICE_TURNS_PER_MIN` | WS `error rate_limited`; HTTP 429 |
-| Ảnh/phút (HTTP) | 40 | `DEVICE_IMAGES_PER_MIN` | 429 |
-| Body `POST /process` | ảnh + audio + 64 KB | `DEVICE_MAX_PROCESS_BYTES` | 413 |
-
-Rate limit khoá theo `device`. Nhận `rate_limited` thì báo người dùng bằng cue cục bộ, chờ vài giây, không thử lại dồn dập.
-
-## 12. Độ trễ: dùng WS, không dùng POST qua Cloudflare
-
-Đo trên `5963ad5` (bench trên chính máy server -> điểm Hồng Kông -> tunnel -> server, 4 lượt/luồng, **không gồm WiFi kính**).
-Trung vị nhả nút -> tiếng đầu (ms):
-
-| lượt | local POST | local WS | CF POST | CF WS |
-|---|--:|--:|--:|--:|
-| chat | 776 | 688 | 848 | 775 |
-| space | 656 | 593 | 736 | 657 |
-| ocr | 726 | 655 | 872 | 773 |
-| money | 609 | 539 | 805 | 680 |
-| contact | 537 | 444 | 708 | 619 |
-
-Qua Cloudflare, WS nhanh hơn POST **70–125 ms** (bỏ TLS và kết nối mới mỗi lượt). Header trả về: CF POST ~385–510 ms so với CF WS
-~285–335 ms. Ảnh qua POST CF mất 400–590 ms; trên WS không có lượt POST ảnh riêng. Cloudflare còn thêm 80–175 ms (chặng edge ->
-cloudflared -> origin) mà firmware không giảm được. Hệ quả cho firmware:
-
-1. **Dùng `WS /v2/session`**; POST chỉ là dự phòng.
-2. **Giữ socket mở** (TLS bắt tay ~70–130 ms mỗi kết nối bị bỏ khỏi đường nóng), ping mỗi 25 s.
-3. **Gửi ảnh qua socket** (`0x01`), không `POST /v2/image` riêng. Gửi ảnh ngay sau `turn_start`; ảnh tới sau audio thì lượt phải chờ
-   tối đa `IMAGE_WAIT_S` = 1,5 s trước khi trả lời làn cần ảnh.
-4. Stream `0x03` trong lúc nói, đừng gom đến lúc nhả nút: server đoán ý và khởi động sớm trên phần đã tới.
-
-### 12.1 Đường lên là nút cổ chai cần canh
-
-Đo trên kính thật 08/12/2026 (WiFi + tunnel), giữ nút ~3,15 s: server nhận `turn_end` sau `turn_start` 11,66 s (lượt `t110c-1`) và
-7,99 s (`t110c-2`), tức đường lên trễ thêm 8,5 s và 4,8 s; server quyết định xong trong dưới 20 ms sau `turn_end`.
-
-- Một khung WS đang gửi thì khung sau phải chờ: ảnh `0x01` lớn gửi trước sẽ giữ cả audio và `turn_end`. Đối chiếu dòng `Day xong anh
-  ... KB trong ... ms` trên Serial với mốc `ảnh +...ms` của server.
-- Giảm được thì giảm: cỡ/chất lượng JPEG của `0x01` (server thu về cạnh dài 896 px cho model; đọc tiền và đọc một ảnh cần nét hơn, đo lại
-  sau khi giảm).
-- Muốn đổi thứ tự gửi (audio trước, ảnh sau) thì đo trước: sau `turn_end` server chỉ chờ ảnh tối đa 1,5 s (`IMAGE_WAIT_S`).
-
-## 13. Máy trạng thái gợi ý
+## 13. Suggested state machine
 
 ```
 OFFLINE --connect--> CONNECTING --hello_ok--> IDLE
-IDLE --nhấn nút--> LISTENING (turn_start, 0x01 + 0x03)
-LISTENING --nhả nút--> WAITING (turn_end)
-WAITING --reply--> PLAYING (cue từ flash, rồi 0x02 sau preroll)
-PLAYING --reply_end--> IDLE | LIVE_OCR | LIVE_NAV (theo reply.live)
-LIVE_OCR --end/nhấn nút--> IDLE (hoặc LISTENING)
-LIVE_NAV --nhấn nút--> LISTENING (nav vẫn chạy nền) ; LIVE_NAV --end--> IDLE
-mọi trạng thái --socket rớt--> OFFLINE (dừng phát/camera, backoff mở lại)
+IDLE --press--> LISTENING (turn_start, 0x01 + 0x03)
+LISTENING --release--> WAITING (turn_end)
+WAITING --reply--> PLAYING (cues from flash, then 0x02 after preroll)
+PLAYING --reply_end--> IDLE | LIVE_OCR | LIVE_NAV
+LIVE_OCR --end/press--> IDLE or LISTENING
+LIVE_NAV --press--> LISTENING (nav continues) ; --end--> IDLE
+any state --socket drop--> OFFLINE
 ```
 
-Nhấn nút ở bất kỳ trạng thái nào: dừng phát, gửi `turn_start` mới. Rớt socket giữa lượt: bỏ lượt đó, mở lại và để người dùng nói lại.
+## 14. Server-side end-to-end results
 
-## 14. Đã kiểm bằng E2E thật
+The server's simulated-device tests pass for calls, music, navigation, warnings and emergency. Release → first audio 502–560 ms in that test.
 
-`tools/e2e_full.py` (kính giả qua `WS /v2/session` -> VH -> app server -> phone_sim), `5963ad5`, 1 lượt mỗi kịch bản, tất cả PASS:
-`call_mom`, `call_nam` (điện thoại báo `MULTIPLE_CONTACTS_FOUND`, người dùng nghe được), `music`
-(có lời = đổi âm lượng, bấm không lời = dừng), `nav` (dẫn đường: lệnh `navigation_start` + `maps_url`, không live; bấm nút = `navigation_stop`), `alert` (hazard, chat giữa chừng không tắt cảnh báo), `emergency`,
-`call_cancel` (điện thoại không nhận lệnh nào). Nhả nút -> tiếng đầu 502–560 ms; lệnh -> kết quả được đọc 483–992 ms. Bảng đầy đủ: `docs/E2E_FULL_FLOW.md`.
+## 15. Debug and observer sessions
 
-## 15. Debug và phiên chỉ xem (chỉ demo)
+`WS /v2/observe` and `hello.debug` serve the server's demo pages. A real device does not use them.
 
-Dành cho trang demo của giám khảo, **kính thật không dùng và không cần xử lý**.
+## 16. Internet calls (legacy)
 
-### 15.1. `WS /v2/observe`: trang giám sát chỉ xem
+The server has removed this audio bridge; calls now use the phone's SIM (section 17.1). Firmware keeps the handling:
 
-Trang `index.html` KHÔNG đóng vai kính (không camera, micro, không gửi lượt). Nó nối `WS /v2/observe` để nhìn kính gửi gì và server xử lý ra sao.
-Phiên xem **không thay phiên của kính** (khác `/v2/session`, không `4000`), không gửi được gì vào lượt/live của kính, và kính không biết có người xem.
-Khung đầu tiên: `{"t":"hello","token":"...","device"?:"..."}` trong 10 s (hoặc token qua header như mục 2; sai/thiếu token đóng `4401`, khung đầu không phải
-hello đóng `4400`). Token riêng chỉ xem được đúng kính của nó (khai `device` khác thì `4401`); token chung khai `device` thì xem kính đó, không khai thì xem mọi kính.
-`ping` mỗi 25 s như kính.
+- Server sends `call_state` (`ringing_in`, `ringing_out`, `active`, `ended`).
+- While ringing in, a press sends `call_answer`; while ringing out or active, a press sends `call_hangup`. Both carry `call`.
 
-| Hướng | Khung | Ghi chú |
-|---|---|---|
-| server → trang | `{"t":"hello_ok","role":"observer","watch":"<kính hoặc *>","ping_s":25,"glasses":bool}` | `glasses` = có kính đang nối |
-| server → trang | `{"t":"glasses","online":bool,"device","session"}` | kính nối/ngắt; người xem vào giữa chừng nhận ngay một khung `online:true` + `mode` |
-| từ kính | `{"t":"turn_start","turn"}`, `{"t":"turn_end","turn"}`, binary `0x01` + JPEG | đúng ảnh kính gửi lúc bấm nút (không có audio `0x03` của kính) |
-| từ server tới kính | `reply`, `reply_end`, `cam`, `capture`, `cue`, `hazard`, `end`; binary `0x02` + ADPCM | bản sao nguyên văn (không có `pong`/`error`) |
-| debug | `trace`, `say`, `mode` | như 15.2, nhưng kính **không phải khai `debug`**; `trace` đi trước `reply` |
-| debug + JPEG | binary `0x04` + JPEG **ngay trước** JSON `det`/`ocr` của chính nó | JPEG là khung server vừa xử lý, nên box khớp hình dù server bỏ khung khi bận |
+### 16.2 Active call
+Speech playback is flushed, live frames pause, no `turn_start` is sent, and mic ADPCM goes up as `0x05` while the far end arrives as `0x02`.
 
-Hàng đợi mỗi người xem có chặn (400 gói): người xem chậm thì bỏ gói cũ nhất, `det`/`ocr` chỉ giữ gói mới nhất; không bao giờ làm chậm kính.
+### 16.4 Echo
+There is no acoustic echo cancellation.
 
-### 15.2. `hello.debug` trên `/v2/session` (công cụ kiểm)
+## 17. Phone channel, announcements, navigation
 
-Khai `"debug": true` trong `hello` (đúng kiểu boolean `true`)
-thì `hello_ok` có thêm `"debug": true` và server gửi thêm các khung JSON text dưới đây. Không khai thì không có khung nào trong mục này,
-mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xen được giữa hai khối `0x02`), không chặn đường hazard và lỗi gửi bị bỏ qua. Hàng đợi khung debug có chặn: `det`/`ocr`/`mode` chỉ giữ khung mới nhất khi đường truyền chậm (khung cũ bị bỏ), `say` tối đa 64 khung chờ; khung JPEG hỏng không sinh `det`.
+### 17.1 Calls, messages, emergency
+These use the phone's SIM, through an Android app. To the device they are ordinary turns; results come back as `result-*`.
 
-| Khung | Khi nào | Trường |
-|---|---|---|
-| `{"t":"trace","turn",...}` | sau khi lượt xử lý xong, **trước** `reply` | `transcript:str`, `intent:str\|null`, `lane:str\|null`, `source:str` (nguồn quyết định ý định), `confidence:float\|null` (null khi không có bộ phân loại chấm), `params:dict` (tham số làn D; `{}` nếu không có), `cues:[str]`, `live:"ocr"\|"nav"\|null`, `timings:{audio_s,upload_s,final_stt_s,intent_s,route_s,release_to_reply_s}` (giây), `pending:str\|null` (câu đang chờ lượt sau, vd "Bạn muốn đi đâu?" / "Chỉ đường tới … phải không?") |
-| `{"t":"say","turn","text"}` | mỗi câu được đưa vào TTS: lượt thường, `result-*`, outbox live nav, OCR đọc, cue đọc thay clip | `text:str`; `turn` là id lượt đang nói (`result-<id>` cho kết quả hành động) |
-| `{"t":"det","w","h","boxes":[{"kind","score","box":[x0,y0,x1,y1],"level"}],"hazard":{"level","dir","kind"}\|null,"sent":bool}` | mỗi khung live nav đã xử lý | `box` chuẩn hoá 0..1 theo `w,h` (ảnh đã giải mã); `level` từng hộp theo `hazard.level_of`; `hazard` null khi khung an toàn; `sent` = khung `hazard` có thật sự đi tới kính (qua chống làm phiền) |
-| `{"t":"ocr","phase":"align"\|"hold","w","h","boxes","target","guidance","cue","capture":false}` | mỗi khung live OCR đã giải mã | `boxes` và `target` đều theo pixel ảnh xám `w,h`, dạng `[x0,y0,x1,y1]`. `target` là vùng trong lề 2% dùng để xét chạm mép. `guidance` là cue hiện tại hoặc `null`. `cue` chỉ có mã ở khung phát tiếng. `hold` báo khung đã đạt và chuẩn bị chụp. |
-| `{"t":"ocr","phase":"read","turn","w","h","boxes","cue":null,"capture":false}` | đọc thẳng ảnh lượt | `boxes` theo pixel ảnh xám bộ dò, ghép với JPEG ảnh lượt. Có thể rỗng nếu bộ dò bỏ sót và model vẫn đọc được. |
-| `{"t":"ocr","phase":"captured","w","h","boxes":[],"cue":null,"capture":true,"capture_size":str,"capture_ms":int}` | đã nhận JPEG đủ cỡ cho OCR, cả đường căn khung và chụp một ảnh | `capture_size` là cỡ trong lệnh `capture`. `w,h` là kích thước JPEG nhận được. `capture_ms` tính từ lúc server bắt đầu gửi lệnh đến lúc nhận ảnh. |
-| `{"t":"mode","obstacle":bool,"ocr":bool,"navigating":bool,"navigation":null\|object,"music":bool,"call":null}` | sau `hello_ok`, khi đổi chế độ, sau lượt nói và khi VH xử lý GPS | `obstacle` = camera cảnh báo đang chạy, `ocr` = đọc chữ live, `navigating` = phiên dẫn đường còn nhận GPS. `call` cố định `null` cho client cũ |
+### 17.2 Walking navigation
+The phone supplies GPS and the server builds the route. Directions arrive as `0x02` audio and the device receives `cam … "mode":"nav"` for warnings. Handle `cam` and `end` even when idle.
 
-Ví dụ trạng thái dẫn đường trong khung `mode`:
-
-```json
-{"t":"mode","obstacle":true,"ocr":false,"navigating":true,"music":false,"call":null,"navigation":{"status":"guiding","destination":"Chợ Bến Thành","next_instruction":"rẽ trái vào Lê Lợi","distance_m":27}}
-```
-
-`navigation` là `null` khi kính chưa mở phiên tự host. `status` có các giá trị
-`locating`, `clarifying`, `joining`, `guiding`, `rerouting`, `arrived`, `unavailable`, `stopped`.
-`next_instruction` và `distance_m` là `null` khi chưa có bước dẫn đường.
-Khoảng cách tính dọc theo tuyến tới thao tác kế tiếp hoặc tới điểm đến.
-Khi VH đọc một chỉ dẫn qua hàng đợi live, khung `say` dùng `turn:"navigation"`.
-Các trường này chỉ có trên kênh debug/observe. Firmware tiếp tục nhận âm thanh `0x02`.
-
-## 16. Giao thức cuộc gọi internet cũ
-
-VH đã gỡ cầu âm thanh internet. Gọi, nhắn và khẩn cấp dùng SIM qua lượt lệnh ở mục 17.1.
-
-## 17. Kênh SIM, báo tin đến, chỉ đường kèm cảnh báo vật cản (09/12/2026)
-
-### 17.1 Kênh SIM (mặc định hiện tại)
-
-Gọi, nhắn, khẩn cấp đi qua **SIM của điện thoại** (app Android thực hiện) và là kênh duy nhất; tiếng cuộc gọi ở điện thoại, chỉ thoại. Với kính, mọi thứ vẫn là lượt lệnh bình
-thường ("gọi cho mẹ", "nhắn cho mẹ là con về muộn", "đọc tin nhắn", "cấp cứu"): kính nghe câu đọc lại, có cửa sổ huỷ (mục 5), rồi nghe kết quả qua `reply result-*`
-(mục 4.1). **Không có** `call_state`, `0x05`, `call_answer`, `call_hangup`. Kết quả đến từ điện thoại nên cần điện thoại online và đã cấp quyền
-(thiếu quyền thì kính nghe câu báo lỗi theo mã, ví dụ `SMS_PERMISSION_DENIED`).
-Cần **token riêng** của kính: báo tin/cuộc gọi đến chỉ tới được phiên có token riêng (`per_device`).
-
-### 17.2 Dẫn đường đi bộ và cảnh báo vật cản
-
-Kính dùng `/v2/session` với token riêng. Khi dùng dẫn đường nội bộ có cấu hình Goong, VH hỏi xác nhận
-tên và địa chỉ hoặc khu vực. Hai địa điểm thì cần chọn một. VH có thể dùng OSM khi tra từ vị trí điện thoại.
-Điện thoại gửi GPS trong nền, VH dùng OSRM cho tuyến đi bộ. Nếu GPS không đủ chính xác ở chỗ rẽ
-hoặc cuối tuyến còn xa đích, kính phát lời báo của VH như mọi audio. Không cần khung GPS hoặc xác nhận riêng từ kính.
-Sau khi có tuyến đi bộ, kính nhận `{"t":"cam","size":"qvga","fps":15,"quality":15,"mode":"nav"}`
-và nghe "Đã bật cảnh báo vật cản." nếu VH vừa bật chế độ.
-Các câu chỉ hướng đi qua audio `0x02` và nhường hàng đợi cho cảnh báo vật cản.
-Câu hỏi “Phía trước có vật cản không?” trả lời bằng audio của lượt, với `reply.live: null`. VH dùng ảnh
-nav mới nhất còn hạn một giây hoặc ảnh của lượt hỏi.
-Lệnh nói dừng dẫn đường hoặc tắt cảnh báo dừng cả hai chế độ. VH gửi `{"t":"end"}` nếu camera cảnh báo
-đang chạy. Khi đến nơi hoặc mất GPS, VH chỉ tắt cảnh báo do dẫn đường tự bật. Kính xử lý `cam` và `end`
-ngay cả lúc rảnh.
-
-### 17.3 Đọc tin nhắn và báo tin/cuộc gọi đến
-
-- **"Đọc tin nhắn"** (kênh SIM): server hỏi điện thoại, đọc tối đa 3 tin chưa đọc trong 48 giờ (SMS + thông báo Zalo/Messenger/Telegram/WhatsApp/Viber/Grab). Mỗi tin là
-  **một `reply result-*` riêng**; server chỉ đọc tin kế khi kính đã báo `played` cho tin trước và VH lưu dấu đã đọc vào `storage/sms-read.sqlite3` khi nhận `played` không có `aborted`. Dấu đọc vẫn còn khi khởi động lại VH. Không có tin thì kính nghe "Không có tin nhắn mới."
-- **Báo đến** (điện thoại báo lên server qua `/internal/device-events`): `reply` có `turn` = `result-phone-<hex>`, `intent:"result"`, một câu ngắn, ví dụ "Mẹ đang gọi tới điện thoại.",
-  "Mẹ vừa nhắn tin cho bạn. Nói đọc tin nhắn để nghe.". `MSG_ANNOUNCE=name` (mặc định) chỉ đọc **tên người gửi**, `full` đọc cả nội dung, `off` im. Chỉ phát khi kính rảnh
-  (không trong lượt, không đang đọc câu khác, không hazard vừa báo, không cuộc gọi SIM); đang bận thì xếp hàng và đọc sau; cuộc gọi đến có ưu tiên hơn tin; tin trùng trong 30 s chỉ báo một lần.
-- Những `reply` này **không** chứa nội dung riêng tư trong trường gỡ lỗi (`stt`, `reply_end.text` để trống) và không được tee sang trang giám sát.
-
-### 17.4 Cách thử nhanh phía firmware
-
-1. Nạp token riêng (mục 2), mở `/v2/session`, gửi `hello`. 2. Nói "đọc tin nhắn" khi điện thoại có SMS chưa đọc: kính phải phát câu "Đang lấy tin nhắn từ điện thoại.",
-   rồi từng tin, và Serial thấy mỗi `reply` có `played` gửi lại. 3. Nói "chỉ đường đến …", xác nhận bằng lượt sau. Khi bắt đầu dẫn đường và camera chưa mở, kính nhận `cam qvga 15` rồi gửi `0x04`. 4. Nói "dừng chỉ đường" và kiểm tra `end` khi camera tự bật được tắt.
-5. Gửi ảnh `capture` ngay sau một khung live (<30 ms): server vẫn đọc bằng ảnh nét (xem `tests/test_capture_frame_kept.py`).
+### 17.3 Messages and incoming calls
+"Read my messages" returns one `result-*` per message; the server reads the next only after `played` for the previous one. Incoming calls and messages are announced as `result-phone-*` replies when the device is idle.

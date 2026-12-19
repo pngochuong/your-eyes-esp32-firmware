@@ -1,102 +1,105 @@
-# Kiến trúc firmware
+# Firmware architecture
 
-Tài liệu cho người đọc hoặc sửa mã. Hợp đồng từng khung dữ liệu với server: [FIRMWARE_ENDPOINTS.md](FIRMWARE_ENDPOINTS.md).
+For anyone reading or changing the code. The frame-by-frame server contract is in [FIRMWARE_ENDPOINTS.md](FIRMWARE_ENDPOINTS.md).
 
-## Khởi động
+## Boot sequence
 
 ```
 setup()
-  cameraStart()         camera hỏng vẫn chạy tiếp (lượt hỏi chỉ gửi tiếng)
-  wifiConnect(30 s)     chọn AP mạnh nhất; mất mạng vẫn chạy tiếp
-  startSession()        mở WebSocket + gửi hello — làm SỚM, khi RAM còn liền
-  startCameraServer()   chỉ khi có mạng và camera
-  startAudio()          cấp bộ đệm, mở I2S, tạo task audio và live
-loop()                  10 s một lần: trông chừng Wi-Fi
+  cameraStart()         a dead camera is not fatal (questions go out as audio only)
+  wifiConnect(30 s)     picks the strongest AP; boot continues without a network
+  startSession()        opens the WebSocket and sends hello — early, while RAM is contiguous
+  startCameraServer()   only with a network and a camera
+  startAudio()          allocates buffers, opens I2S, creates the audio and live tasks
+loop()                  every 10 s: watches Wi-Fi
 ```
 
-## Task
+## Tasks
 
-| Task | Core | Việc | Vì sao tách |
+| Task | Core | Job | Why it is separate |
 |---|---|---|---|
-| `audio` | 1 | Nút, thu mic, phát loa, điều phối | Nơi duy nhất biết trình tự |
-| `wssess` | 0 | Mọi đọc/ghi socket, ping, backoff | mbedTLS không cho hai task dùng chung một phiên |
-| `live` | 1 | Chụp và nén theo lệnh server, ảnh của lượt hỏi | Chụp không được chặn việc đọc mic |
-| `livetx` | 0 | Gửi khung live mới nhất | Đường lên chậm không làm chậm nhịp chụp |
-| `httpd` | — | Web server, stream MJPEG | Của ESP-IDF |
+| `audio` | 1 | Button, mic, speaker, orchestration | The only place that knows the order of events |
+| `wssess` | 0 | All socket reads and writes, ping, backoff | mbedTLS does not allow two tasks to share a session |
+| `live` | 1 | Captures frames the server asks for, and the question photo | Capture must not block mic reads |
+| `livetx` | 0 | Sends the newest live frame | A slow uplink must not slow capture |
+| `httpd` | — | Web server, MJPEG stream | Provided by ESP-IDF |
 
-## Các khối
+## Modules
 
-| Khối | File | Lo | Không lo |
+| Module | Files | Owns | Does not touch |
 |---|---|---|---|
-| Điều phối | `audio/audio_service` | Trình tự một lượt, nối live ↔ camera | — |
-| Phiên | `net/device_session` | `hello`, hàng gửi có thứ tự, mã đóng, parse JSON | Tiếng, ảnh, nút |
-| WebSocket | `net/ws_client` | RFC 6455: bắt tay, khung, ping/close | JSON, giao thức |
-| Hàng phát | `audio/play_queue` | Một luồng ADPCM và mốc gắn vào vị trí; hàng khẩn | Giải mã, I2S |
-| Loa | `audio/audio_player` | Phát theo hàng, preroll, cắt ngang | Mạng, nút |
-| Thu âm | `audio/audio_recorder`, `audio_dsp` | Đọc mic, lọc, khuếch đại | Gửi đi đâu |
-| Codec | `audio/adpcm_codec` | IMA ADPCM 4:1, hai chiều | I/O |
-| Camera | `camera/camera_device`, `camera_tuning`, `camera_capture`, `camera_live` | Cảm biến, phơi sáng, chụp | WebSocket (nhận hàm `send` từ ngoài) |
-| Nén ảnh | `camera/jpeg_yuv` | YUV422 → JPEG, không cấp phát | Camera |
+| Orchestration | `audio/audio_service` | The sequence of a turn, live ↔ camera wiring | — |
+| Session | `net/device_session` | `hello`, ordered send queue, close codes, JSON parsing | Audio, images, button |
+| WebSocket | `net/ws_client` | RFC 6455: handshake, frames, ping/close | JSON, protocol |
+| Playback queue | `audio/play_queue` | One ADPCM stream with markers bound to byte positions; urgent queue | Decoding, I2S |
+| Speaker | `audio/audio_player` | Plays the queue, preroll, interruption | Network, button |
+| Recording | `audio/audio_recorder`, `audio_dsp` | Mic reads, filtering, gain | Where the data goes |
+| Codec | `audio/adpcm_codec` | IMA ADPCM 4:1, both directions | I/O |
+| Camera | `camera/camera_device`, `camera_tuning`, `camera_capture`, `camera_live` | Sensor, exposure, capture | WebSocket (a `send` function is passed in) |
+| Encoder | `camera/jpeg_yuv` | YUV422 → JPEG, no allocation | Camera |
 
-Thêm tính năng cần phối hợp hai khối thì nối ở `audio_service`, không cho hai khối gọi nhau.
+A feature that needs two modules is wired in `audio_service`; modules do not call each other.
 
-## Một lượt hỏi
+## One question turn
 
 ```mermaid
 sequenceDiagram
-  participant U as Người dùng
-  participant K as Kính
+  participant U as Wearer
+  participant G as Glasses
   participant S as Server
-  U->>K: giữ nút
-  K->>S: turn_start
+  U->>G: hold button
+  G->>S: turn_start
   par
-    K->>S: 0x01 ảnh JPEG
+    G->>S: 0x01 JPEG photo
   and
-    K->>S: 0x03 tiếng ADPCM, từng khối ~1 KB
+    G->>S: 0x03 ADPCM audio, ~1 KB at a time
   end
-  U->>K: nhả nút
-  K->>S: turn_end
-  S->>K: reply (mã cue, có tiếng hay không)
-  K-->>U: phát cue từ flash
-  S->>K: 0x02 tiếng ADPCM
-  K-->>U: phát ra loa
-  S->>K: reply_end
-  K->>S: played (mốc thời gian phát)
+  U->>G: release
+  G->>S: turn_end
+  S->>G: reply (cue ids, whether audio follows)
+  G-->>U: cue from flash
+  S->>G: 0x02 ADPCM audio
+  G-->>U: speaker
+  S->>G: reply_end
+  G->>S: played (playback timestamps)
 ```
 
-- **Bấm khi đang phát** sẽ cắt ngang. Câu trả lời của lượt cũ còn trên đường bị bỏ nhờ so mã lượt.
-- **Bấm mà không nói** vẫn gửi `turn_end`: server hiểu là lệnh "dừng".
-- **Không có `reply` sau 15 s**, hoặc đường lên kẹt quá 6 s, thì kêu bíp báo lỗi.
+- **Pressing while audio plays** interrupts it. Data from the previous turn still in flight is dropped by comparing turn ids.
+- **Pressing without speaking** still sends `turn_end`; the server treats it as "stop".
+- **No `reply` within 15 s**, or an uplink stuck for more than 6 s, produces an error beep.
 
-## Đường phát
+## Playback path
 
-`play_queue` giữ ba loại dữ liệu, theo thứ tự ưu tiên:
+`play_queue` holds three kinds of data, in priority order:
 
-1. **Clip cảnh báo khẩn** (`0x05`): cắt câu đang đọc; clip mới đè clip cũ; bấm nút không xoá nó.
-2. **Cue khẩn từ flash** (hướng dẫn khi live).
-3. **Luồng `0x02`**, kèm mốc `reply` / cue / `reply_end` gắn vào đúng vị trí byte.
+1. **Urgent warning clips** (`0x05`): interrupt the current sentence; a newer clip replaces an older one; a button press does not discard it.
+2. **Urgent cues from flash** (live-mode guidance).
+3. **The `0x02` stream**, with `reply` / cue / `reply_end` markers at the exact byte position.
 
-Task mạng chỉ ghi, task audio chỉ đọc và là nơi duy nhất được xoá.
+The network task only writes. The audio task only reads, and is the only one allowed to flush.
 
-## Live
+## Live mode
 
-Server quyết định hoàn toàn: `cam` (chụp liên tục), `capture` (một ảnh), `end`. Cảnh báo vật cản (`nav`) vẫn chạy khi người dùng bấm hỏi; đọc chữ (`ocr`) thì bị lượt mới huỷ, và tự dừng nếu server im quá 45 s.
+The server is in charge: `cam` (continuous), `capture` (single still), `end`. Obstacle warnings (`nav`) keep running while the wearer asks a question. Text reading (`ocr`) is cancelled by a new turn, and stops itself if the server is silent for 45 s.
 
-Khi đường lên đang bận với một lượt hỏi, khung live chỉ được chen theo giới hạn byte để tiếng của người dùng đi trước. Khung chờ quá 250 ms bị bỏ vì server không dùng khung cũ.
+While a question is being uploaded, live frames are throttled by byte budget so the voice goes first. A frame that waited more than 250 ms is dropped because the server ignores stale frames.
 
-Với `nav`, kính tự chỉnh phơi sáng (vòng kín theo độ sáng khung, trần ~27 ms) để hình không nhoè khi đi.
+## Memory
 
-## Bộ nhớ
-
-| Bộ đệm | Cỡ | Nơi |
+| Buffer | Size | Location |
 |---|---|---|
-| Bản thu PCM | 10 s × 16 kHz ≈ 320 KB | PSRAM |
-| ADPCM gửi đi | ¼ bản thu | PSRAM |
-| Hàng phát | 512 KB (~64 s tiếng) | PSRAM |
-| Phiên TLS | ~45 KB liền | RAM nội |
+| Camera frame buffers | 2 × UXGA JPEG (2 × SVGA raw in software JPEG mode) | PSRAM |
+| PCM recording | 10 s × 16 kHz ≈ 320 KB | PSRAM |
+| ADPCM upload | ¼ of the recording | PSRAM |
+| Playback queue | 512 KB (~64 s of audio) | PSRAM |
+| TLS session | ~45 KB contiguous | Internal RAM |
 
-Bộ đệm lớn xin một lần lúc khởi động để tránh phân mảnh. Nếu mở lại TLS hỏng nhiều lần **và** khối RAM nội liền dưới 44 KB, kính tự khởi động lại.
+Large buffers are allocated once at boot to avoid fragmentation. If reopening TLS keeps failing **and** the largest free internal block is under 44 KB, the device restarts itself.
 
-## Phần còn lại từ giao thức cũ
+## Software JPEG mode
 
-Firmware vẫn xử lý khung JSON `hazard` và cuộc gọi song công (`call_state`, mục 16 của hợp đồng). Server hiện tại không gửi hai loại này; giữ lại để tương thích.
+Setting `CAM_SOFT_JPEG` to `1` makes the sensor output raw YUV422 and encodes JPEG on the ESP32. Frames are limited to SVGA and the frame rate is lower. In this mode the firmware also drives exposure itself during `nav`, capping exposure time so frames stay sharp while walking.
+
+## Legacy protocol paths
+
+The firmware still handles the JSON `hazard` frame and full-duplex calls (`call_state`, section 16 of the contract). The current server sends neither; they remain for compatibility.

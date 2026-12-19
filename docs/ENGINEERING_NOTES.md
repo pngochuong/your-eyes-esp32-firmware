@@ -1,85 +1,83 @@
-# Ghi chép kỹ thuật
+# Engineering notes
 
-Những ràng buộc đã trả giá mới biết, theo dạng triệu chứng → nguyên nhân → cách xử. Đọc trước khi sửa phần liên quan. Số đo lấy trên phần cứng thật.
+Constraints that were learned the hard way, written as symptom → cause → fix. Read the relevant part before changing related code. Figures were measured on real hardware.
 
-## Mạng và TLS
+## Network and TLS
 
-### Đẩy dữ liệu khựng vài giây rồi socket chết
-- **Triệu chứng:** ảnh 24 KB lúc đi 381 ms, lúc 13,4 s; phiên rớt sau 6–13 s.
-- **Nguyên nhân 1:** core 3.3.x chép `setConnectionTimeout()` thành hạn ghi của TLS. Hạ hạn kết nối xuống 6 s là hạ luôn hạn ghi.
-- **Nguyên nhân 2:** sdkconfig dựng sẵn để bộ đệm gửi TCP 5744 B (4 gói). Mất một gói thì hiếm khi đủ ACK trùng để gửi lại nhanh, phải chờ RTO 3 → 6 → 12 s.
-- **Xử:** trả hạn ghi về 20 s sau khi kết nối; nới `snd_buf` của đúng socket đó lên 16 KB ([ws_client.cpp](../src/net/ws_client.cpp)). Sau sửa ảnh đi 88–487 ms.
-- **Khi nâng core:** kiểm lại tên trường `snd_buf` và hai giá trị sdkconfig.
+### Uploads stall for seconds, then the socket dies
+- **Symptom:** a 24 KB photo took 381 ms once and 13.4 s another time; the session dropped after 6–13 s.
+- **Cause 1:** core 3.3.x copies `setConnectionTimeout()` into the TLS write timeout. Lowering the connect timeout to 6 s lowered the write timeout too.
+- **Cause 2:** the prebuilt sdkconfig sets the TCP send buffer to 5744 B (4 segments). After a lost segment there are rarely enough duplicate ACKs for fast retransmit, so TCP waits for the RTO: 3 → 6 → 12 s.
+- **Fix:** restore the write timeout to 20 s after connecting, and raise `snd_buf` of that one socket to 16 KB ([ws_client.cpp](../src/net/ws_client.cpp)). Photo upload then took 88–487 ms.
+- **On a core upgrade:** recheck the `snd_buf` field name and both sdkconfig values.
 
-### Phiên TLS cần ~45 KB RAM liền
-Sau khi web server và audio cấp phát, khối liền lớn nhất chỉ còn 31–35 KB. Vì vậy: mở phiên ngay sau Wi-Fi, giữ một socket suốt đời máy, và tự khởi động lại chỉ khi vừa hỏng nhiều lần vừa thiếu RAM liền.
+### A TLS session needs ~45 KB of contiguous RAM
+After the web server and audio buffers are allocated, the largest free block is only 31–35 KB. So the session is opened right after Wi-Fi, one socket is kept for the device's lifetime, and the device restarts only when repeated failures coincide with low contiguous RAM.
 
-### "TLS hỏng sau 16–22 s" không phải hết RAM
-Hết RAM thì `connect()` lỗi ngay. Chậm rồi mới lỗi là kẹt mạng hoặc server. Đo song song từ máy tính trên cùng mạng trước khi sửa firmware.
+### "TLS fails after 16–22 s" is not out-of-memory
+Out of memory makes `connect()` fail immediately. A slow failure is a network stall or the server. Measure from a computer on the same network before changing firmware.
 
-### Bắt tay TCP xong chưa chứng minh được đường dùng được
-Trên một mạng 4G, TCP 443 thành công sau 1,3 s nhưng TLS trên đúng socket đó chết sau 124 s. Phép thử dùng để quyết định đường đi phải bắt tay TLS trọn vẹn, và phải đặt `setHandshakeTimeout()` (đơn vị giây).
+### A completed TCP handshake does not prove the path works
+On one 4G network, TCP 443 connected in 1.3 s but TLS on the same socket died after 124 s. A reachability probe has to complete the TLS handshake, with `setHandshakeTimeout()` set (in seconds).
 
-### Bật IPv6 là mất quyền chọn đường
-`hostByName()` của core hỏi AAAA trước khi giao diện có IPv6 toàn cục và không thử IPv4 nữa; tắt cờ không thu hồi địa chỉ đã cấp. Trên mạng quảng bá IPv6 nhưng không định tuyến, mọi kết nối chết. Firmware không bật IPv6.
+### Enabling IPv6 takes away the choice of path
+Once the interface has a global IPv6 address, the core's `hostByName()` asks for AAAA first and never tries IPv4; clearing the flag does not release the address. On a network that advertises IPv6 without routing it, every connection fails. The firmware does not enable IPv6.
 
-### Nhiều AP trùng tên
-Mặc định core bám AP đầu tiên tìm thấy (đo được −84 dBm trong khi có AP −66 dBm). Đặt quét mọi kênh và chọn theo độ mạnh sóng.
+### Several access points with the same name
+By default the core joins the first one found (measured −84 dBm while a −66 dBm AP was available). The firmware scans all channels and picks by signal strength.
 
-## Âm thanh
+## Audio
 
-### Bật I2S TX mà không ghi gì thì loa rè
-Đệm DMA sâu 240 ms và rỗng lúc mới bật. Phải **mồi đầy** bằng im lặng rồi mới duy trì; chỉ ghi bù đúng tốc độ tiêu thụ thì đệm mãi ở mức cạn.
+### An I2S TX channel with nothing written to it buzzes
+The DMA buffer is 240 ms deep and empty when enabled. It must be **primed full** with silence before steady writes; writing only at the consumption rate keeps it permanently near empty.
 
-### `pgm_read_word()` phá PCM
-Nó trả `uint16_t`, mẫu âm bị lật thành số dương lớn. Trên ESP32 đọc mảng flash như RAM thường.
+### `pgm_read_word()` corrupts PCM
+It returns `uint16_t`, so negative samples become large positive values. On the ESP32, read flash arrays like normal memory.
 
-### Tách lỗi phần cứng khỏi lỗi dữ liệu
-Phát sin 1 kHz sinh thẳng ra `int16_t`. Nghe to và trong thì amp, loa, nguồn đều tốt.
+### Separating hardware faults from data faults
+Play a 1 kHz sine generated directly as `int16_t`. If it is loud and clean, amplifier, speaker and power are fine.
 
-### "Đã nhả nút" phải là mức cao liên tục
-Tiếp xúc lỏng làm tín hiệu đứt thoáng qua: bản thu 35–150 ms dù người dùng giữ hơn 1 s. Chỉ dừng thu khi mức cao kéo dài 100 ms.
+### "Button released" must mean continuously high
+A loose contact drops the signal briefly: recordings came out 35–150 ms long although the button was held for more than a second. Recording now stops only after 100 ms of continuous release.
 
-### Bản thu lặng không được khuếch đại
-Mic PDM lúc lặng có xung nhọn; nhân ×64 thì bộ nhận dạng giọng nói bịa ra chữ. Giữ hệ số 1 tới khi gặp đoạn đủ năng lượng.
+### Silent recordings must not be amplified
+An idle PDM mic has sharp spikes; with ×64 gain the speech recogniser invented words. Gain stays at 1 until a block with enough energy arrives.
 
-### Mở mic trước, chụp song song
-Chụp xong mới đọc mic thì mất 220–480 ms đầu câu vì DMA chỉ giữ ~90 ms.
+### Open the mic first, capture in parallel
+Reading the mic only after the photo lost the first 220–480 ms, because DMA holds only ~90 ms.
 
-### Định dạng ADPCM
-IMA/DVI (WAV fmt `0x0011`), khối 256 byte. `audioop` của Python là biến thể khác, không tương thích.
+### ADPCM format
+IMA/DVI (WAV format tag `0x0011`), 256-byte blocks. Python's `audioop` uses a different, incompatible variant.
 
 ## Camera
 
-### Đọc được mã cảm biến nhưng không ra khung nào
-Một đường dữ liệu bị hở. Đếm cạnh trên từng chân mới thấy. Xử bằng ảnh thô và [bộ nén riêng](../src/camera/jpeg_yuv.cpp):
-- `frame2jpg()` đổi YUV → RGB rồi nén lại về YCbCr, và thư viện build `-Os`.
-- Bản mới nhận YUYV thẳng, thu nhỏ 2×2 lúc đọc, cùng bảng lượng tử IJG: PSNR lệch ≤ 0,05 dB so với libjpeg.
+### Why a custom JPEG encoder
+In software JPEG mode, `frame2jpg()` converts YUV to RGB and the encoder converts back to YCbCr, and the library is built with `-Os`. [jpeg_yuv](../src/camera/jpeg_yuv.cpp) takes YUYV directly, downscales 2×2 while reading and uses the same IJG quantisation tables: PSNR within 0.05 dB of libjpeg.
 
-### Trần fps với ảnh thô là cảm biến
-Driver chia xung cảm biến cho 8 ở chế độ thô (~5,7 khung/s ở SVGA). Chia 4 mất khung, chia 5 không ổn định khi khởi động. Giữ chia 8.
+### In raw mode the frame rate ceiling is the sensor
+The driver divides the sensor clock by 8 (~5.7 fps at SVGA). Dividing by 4 loses frames; 5 was unstable at boot. The divider stays at 8.
 
-### Chụp và gửi phải song song
-Một task làm tuần tự thì fps = 1/(chụp + nén + ghi TLS). Tách thành hai task; khung chưa kịp gửi bị khung mới đè.
+### Capture and upload must run in parallel
+With one task, fps = 1 / (capture + encode + TLS write). Two tasks are used, and a frame not yet sent is overwritten by a newer one.
 
-### Nhoè khi đi bộ
-AEC của OV2640 kéo dài phơi sáng trước rồi mới tăng gain, nên hạ trần gain không có tác dụng. Khi `nav` chạy, kính tắt AEC và tự điều khiển với trần thời gian phơi.
+### Blur while walking
+The OV2640 auto-exposure lengthens exposure before raising gain, so lowering the gain ceiling has no effect. Real control requires turning AEC off and capping exposure time (done in software JPEG mode).
 
-### Đổi độ phân giải xong phải chờ AEC
-Chụp ngay thì ảnh rất tối. Chờ ~300 ms trước ảnh tĩnh.
+### Wait for exposure after a resolution change
+A frame grabbed immediately is very dark. Wait ~300 ms before a still.
 
-### Ảnh mờ trong phòng tối
-Thiếu ánh sáng là giới hạn vật lý; chỉnh phần mềm chỉ đổi nhoè lấy nhiễu. Cần đèn.
+### Blurry photos in a dark room
+Lack of light is a physical limit; software settings only trade blur for noise. A light is needed.
 
-## Đồng thời
+## Concurrency
 
-- **`pqFlush()` chỉ task audio được gọi.** Task mạng xoá giữa lúc đang đọc sẽ làm đoạn cũ phát lại.
-- **Chặn câu trả lời của lượt cũ.** Server huỷ lượt khi nhận `turn_start`, nhưng dữ liệu đã gửi vẫn tới sau đó.
-- **Cờ "đang chờ trả lời" bật trước khi gửi `turn_end`.** Server có thể đáp trong 200 ms.
-- **Không có vòng lặp vô hạn trong task audio.** Nút mất tác dụng, nhìn như máy hỏng.
-- **Bấm nút không được tắt cảnh báo vật cản.** Chỉ live OCR bị lượt mới huỷ.
+- **Only the audio task may call `pqFlush()`.** A flush from the network task during a read replays old audio.
+- **Reject replies from the previous turn.** The server cancels a turn when it receives `turn_start`, but data already sent still arrives.
+- **Set "waiting for reply" before sending `turn_end`.** The server can answer within 200 ms.
+- **No unbounded loop in the audio task.** The button stops working and the device looks broken.
+- **A button press must not stop obstacle warnings.** Only live OCR is cancelled by a new turn.
 
-## Arduino và công cụ
+## Arduino and tooling
 
-- **Mọi file trong `src/` là `.cpp`.** Arduino tự sinh prototype chèn trước `#include` trong file `.ino`, gây lỗi `redeclared as different kind of entity`.
-- **`Serial` không được chờ người đọc.** Cắm USB mà không mở monitor thì mỗi lần in treo tới 2 s ngay trên task đọc nút. Đặt `Serial.setTxTimeoutMs(0)`. Mở monitor lên là hết triệu chứng, nên lỗi này rất khó thấy.
+- **Everything in `src/` is `.cpp`.** Arduino inserts generated prototypes above the `#include` lines of `.ino` files, causing `redeclared as different kind of entity`.
+- **`Serial` must never wait for a reader.** With USB plugged in and no monitor open, each print blocked for up to 2 s on the button and network tasks. `Serial.setTxTimeoutMs(0)` fixes it. Opening a monitor makes the symptom vanish, which makes this hard to find.
