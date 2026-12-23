@@ -40,4 +40,12 @@ bool startAudio();
 // Goi tu consolePoll(), tuc dang o trong task "audio".
 void audioSimulatePress(unsigned long holdMs);
 
+// Giong gia: cau lenh mau trong flash (src/diag/test_voice_data.h, sinh bang
+// tools/gen_test_voice.py) di dung duong luot that — anh that tu camera, tieng
+// tu flash thay mic. De chay end-to-end khong can nguoi noi/bam nut.
+int  audioTestVoiceCount();
+void audioTestVoiceList();
+void audioTestVoice(int idx);        // mot cau (lenh `k<n>`)
+void audioTestScript(int from);      // ca kich ban, tu chay noi tiep (lenh `K`)
+
 #endif  // AUDIO_SERVICE_H

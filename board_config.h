@@ -13,7 +13,12 @@
 // ===================
 //#define CAMERA_MODEL_WROVER_KIT // Has PSRAM
 //#define CAMERA_MODEL_ESP_EYE // Has PSRAM
+#include "app_config.h"
+#if BOARD_XIAO_SENSE
+#define CAMERA_MODEL_XIAO_ESP32S3 // Has PSRAM
+#else
 #define CAMERA_MODEL_ESP32S3_EYE  // Has PSRAM - GOOUUU ESP32-S3-CAM dung chung pinout
+#endif
 //#define CAMERA_MODEL_M5STACK_PSRAM // Has PSRAM
 //#define CAMERA_MODEL_M5STACK_V2_PSRAM // M5Camera version B Has PSRAM
 //#define CAMERA_MODEL_M5STACK_WIDE // Has PSRAM

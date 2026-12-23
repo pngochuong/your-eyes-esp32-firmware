@@ -90,6 +90,18 @@ void consolePoll() {
     Serial.println("\n===== NGHE THU TIENG BAO =====");
     Serial.println("tieng loi (bip bip 400 Hz)");
     cueError();
+  } else if (c == 'k' || c == 'K') {
+    // `k3` = cau mau so 3; `K` = ca kich ban; `K3` = kich ban tu cau 3.
+    int n = -1;
+    unsigned long t = millis();
+    while (!Serial.available() && millis() - t < 50) delay(1);
+    if (Serial.available() && isdigit(Serial.peek())) n = Serial.read() - '0';
+    if (c == 'K') audioTestScript(n);
+    else if (n < 0) audioTestVoiceList();
+    else audioTestVoice(n);
+  } else if (c == 'l' || c == 'L') {
+    Serial.println("\n===== CAU GIONG GIA (k<n> mot cau, K ca kich ban) =====");
+    audioTestVoiceList();
   } else if (c == 'p' || c == 'P') {
     audioSimulatePress(3000);
   } else if (c == 'i' || c == 'I') {

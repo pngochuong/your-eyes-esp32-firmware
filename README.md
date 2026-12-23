@@ -91,7 +91,7 @@ arduino-cli monitor -p COM11 -c baudrate=115200
 | Mục | Giá trị trên máy này |
 |---|---|
 | Thực thi | `C:\Program Files\Arduino CLI\arduino-cli.exe` (v1.5.1) |
-| Thư mục data | `C:\Users\<user>\AppData\Local\Arduino15` |
+| Thư mục data | `C:\Users\PCPV\AppData\Local\Arduino15` |
 | Core đã cài | `esp32:esp32` 3.3.10, `arduino:avr` 1.8.8 |
 | Thư viện cài riêng | không có — mọi thứ đi kèm core hoặc nằm trong `src/` |
 | Cổng board | `COM11 · ESP32 Family Device` (COM 3–10 là Bluetooth ảo) |

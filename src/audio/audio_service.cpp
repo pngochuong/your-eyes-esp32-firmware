@@ -27,6 +27,7 @@
 #include "../net/device_session.h"
 #include "../util/perf_probe.h"
 #include "../../app_config.h"
+#include "../diag/test_voice_data.h"
 
 // Bao lau sau turn_end ma chua co `reply` thi keu loi cho nguoi dung bam lai.
 // E2E do duoc: nha nut -> tieng dau 502-560 ms (FIRMWARE_ENDPOINTS muc 14).
@@ -96,6 +97,30 @@ static void encodeUpTo(size_t haveSamp, bool flush) {
 static void onRecChunk(size_t from, size_t count) {
   dspStreamPrep(from, count);
   encodeUpTo(from + count, false);
+}
+
+// Giong gia (lenh `k`/`K`): day THANG cau mau ADPCM trong flash thay cho mic,
+// theo nhip thoi gian thuc (moi khoi 505 mau = 31.6 ms) de server thay dung
+// nhu luong mic that — STT gia-streaming, doan som, prewarm. Khong qua
+// DSP/nen lai: cau mau da sach, nen lai lan hai chi mat chat luong.
+static size_t feedTestVoice(int v) {
+  const TestVoice &tv = TEST_VOICES[v];
+  size_t n = tv.bytes < sendCap ? tv.bytes : sendCap;
+  n = n / ADPCM_BLOCK_BYTES * ADPCM_BLOCK_BYTES;
+  const size_t STEP = 4 * ADPCM_BLOCK_BYTES;   // ~126 ms mot lan day
+  unsigned long t0 = millis();
+  for (size_t off = 0; off < n; off += STEP) {
+    size_t end = off + STEP < n ? off + STEP : n;
+    unsigned long due = t0 + (unsigned long)((uint64_t)(end / ADPCM_BLOCK_BYTES) *
+                                             ADPCM_BLOCK_SAMPLES * 1000 / SR);
+    while ((long)(millis() - due) < 0) vTaskDelay(5 / portTICK_PERIOD_MS);
+    memcpy(sendBuf + off, tv.adpcm + off, end - off);
+    g_encBytes = end;
+    sessionAudioPush(end, end == n);
+  }
+  Serial.printf("Giong gia %d [%s] \"%s\": %u byte ADPCM, %lu ms\n", v, tv.label,
+                tv.text, (unsigned)n, millis() - t0);
+  return n / ADPCM_BLOCK_BYTES * ADPCM_BLOCK_SAMPLES * sizeof(int16_t);
 }
 
 static size_t encodeFinish(size_t pcmBytes) {
@@ -365,9 +390,13 @@ static void newTurnId(char *out, size_t cap) {
   snprintf(out, cap, "t%04x-%lu", boot, (unsigned long)++n);
 }
 
-static void runTurn(bool simulated, unsigned long holdMs) {
+// `voice` >= 0: luot gia lap voi cau mau thu `voice` trong flash thay cho mic.
+static void runTurn(bool simulated, unsigned long holdMs, int voice = -1) {
   perfBegin(simulated ? "GIA LAP MOT LUOT" : "MOT LUOT BAM NUT");
-  Serial.println(simulated ? "\n===== GIA LAP BAM NUT =====" : "\n===== BAM NUT =====");
+  if (voice >= 0)
+    Serial.printf("\n===== GIONG GIA %d: %s =====\n", voice, TEST_VOICES[voice].text);
+  else
+    Serial.println(simulated ? "\n===== GIA LAP BAM NUT =====" : "\n===== BAM NUT =====");
 
   // Muc 1, buoc 7: dung moi thu dang phat. Server cung bo cau dang doc khi
   // nhan turn_start (muc 4.2), nen phan con trong hang la phan bo di.
@@ -435,7 +464,8 @@ static void runTurn(bool simulated, unsigned long holdMs) {
   encodeBegin();
   sessionAudioOpen(sendBuf);
   size_t pcmBytes = 0;
-  if (simulated)  pcmBytes = recordFixed(holdMs, onRecChunk);
+  if (voice >= 0) pcmBytes = feedTestVoice(voice);
+  else if (simulated) pcmBytes = recordFixed(holdMs, onRecChunk);
   else if (held)  pcmBytes = recordWhileHeld(onRecChunk);
   perfMark("thu am + nen + day");
 
@@ -445,11 +475,11 @@ static void runTurn(bool simulated, unsigned long holdMs) {
   // 🔴 Cu bam ngan KHONG bi bo nhu truoc (MIN_MS). Voi server nay "bam khong
   // noi" la mot lenh that — dung nhac, dung chi duong (muc 5.5) — nen van phai
   // turn_end du khong co tieng nao.
-  encodeFinish(pcmBytes);
+  if (voice < 0) encodeFinish(pcmBytes);     // giong gia da day khoi cuoi
   bool ended = sessionTurnEnd(turn, millis());
   perfMark("turn_end");
 
-  dspStreamReport(pcmBytes / sizeof(int16_t));
+  if (voice < 0) dspStreamReport(pcmBytes / sizeof(int16_t));
 
   if (!ended) {
     s_waiting = false;
@@ -466,6 +496,58 @@ static void runTurn(bool simulated, unsigned long holdMs) {
 
 void audioSimulatePress(unsigned long holdMs) {
   runTurn(true, holdMs);
+}
+
+// ---- Kich ban giong gia (lenh `K`): chay lan luot moi cau, cau sau chi bat
+// dau khi cau truoc da xong han — het cho reply, hang phat rong, live OCR da
+// thoat, duong len ranh — roi nghi them SCRIPT_GAP_MS. Bam nut that la dung.
+static volatile int  s_script     = -1;
+static unsigned long s_scriptIdle = 0;
+static const unsigned long SCRIPT_GAP_MS = 2500;
+
+int audioTestVoiceCount() { return TEST_VOICE_COUNT; }
+
+void audioTestVoiceList() {
+  for (int i = 0; i < TEST_VOICE_COUNT; i++)
+    Serial.printf("  k%d  [%s] %s (%u ms)\n", i, TEST_VOICES[i].label, TEST_VOICES[i].text,
+                  (unsigned)(TEST_VOICES[i].bytes / ADPCM_BLOCK_BYTES * ADPCM_BLOCK_SAMPLES * 1000 / SR));
+}
+
+void audioTestVoice(int idx) {
+  if (idx < 0 || idx >= TEST_VOICE_COUNT) {
+    Serial.printf("Khong co cau %d (0-%d). Go 'l' xem danh sach.\n", idx, TEST_VOICE_COUNT - 1);
+    return;
+  }
+  runTurn(true, 0, idx);
+}
+
+void audioTestScript(int from) {
+  s_script     = from < 0 ? 0 : from;
+  s_scriptIdle = 0;
+  Serial.printf("\n===== KICH BAN GIONG GIA: %d cau, tu cau %d =====\n",
+                TEST_VOICE_COUNT, s_script);
+}
+
+static void scriptStep() {
+#if TEST_VOICE_AUTORUN
+  static bool autoDone = false;
+  if (!autoDone && sessionReady()) {
+    autoDone = true;
+    Serial.println("TEST_VOICE_AUTORUN=1: tu chay kich ban giong gia");
+    audioTestScript(0);
+  }
+#endif
+  if (s_script < 0) return;
+  bool busy = s_waiting || playerActive() || !pqEmpty() || liveKind() == LIVE_OCR ||
+              !sessionUplinkIdle() || s_call != CALL_NONE;
+  if (busy || !sessionReady()) { s_scriptIdle = 0; return; }
+  if (!s_scriptIdle) { s_scriptIdle = millis(); return; }
+  if (millis() - s_scriptIdle < SCRIPT_GAP_MS) return;
+  s_scriptIdle = 0;
+  int v = s_script;
+  s_script = v + 1 < TEST_VOICE_COUNT ? v + 1 : -1;
+  runTurn(true, 0, v);
+  if (s_script < 0) Serial.println("===== HET KICH BAN (cau cuoi dang cho tra loi) =====");
 }
 
 // ============================================================================
@@ -593,6 +675,7 @@ static void audioTask(void *arg) {
     if (btnDown() && millis() - s_releasedAt >= PRESS_GAP_MS) {
       vTaskDelay(30 / portTICK_PERIOD_MS);      // loc nhieu nut
       if (btnDown()) {
+        if (s_script >= 0) { s_script = -1; Serial.println("Bam nut — dung kich ban giong gia"); }
         if (s_call != CALL_NONE) onCallPress();
         else                     runTurn(false, 0);
         continue;
@@ -609,6 +692,7 @@ static void audioTask(void *arg) {
     playerPump(stopPlayback);
 
     checkReplyWait();
+    scriptStep();
     maybeRestart();
     vTaskDelay(10 / portTICK_PERIOD_MS);        // vTaskDelay, KHONG delay()
   }

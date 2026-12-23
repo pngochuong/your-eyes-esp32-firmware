@@ -1,6 +1,21 @@
 #ifndef APP_CONFIG_H
 #define APP_CONFIG_H
 
+// ------------------------------------------------------------------- Board
+// 1 = Seeed XIAO ESP32S3 Sense (+ OV3660, mic PDM onboard, flash 8 MB):
+//     bien dich voi FlashSize=8M. 0 = kit ESP32-S3 WROOM N16R8 CAM cu.
+// Doi o day thi doi luon CAMERA_MODEL trong board_config.h.
+#ifndef BOARD_XIAO_SENSE
+#define BOARD_XIAO_SENSE 1
+#endif
+
+// 1 = vua co phien WS (hello_ok) lan dau sau khi bat may thi TU chay kich ban
+// giong gia (src/diag/test_voice_data.h) — chay end-to-end khong can noi/bam
+// nut. Bam nut that thi dung. 🔴 Dat 0 truoc khi giao kinh cho nguoi dung.
+#ifndef TEST_VOICE_AUTORUN
+#define TEST_VOICE_AUTORUN 1
+#endif
+
 // ============================================================================
 // Cau hinh dung chung cho ca du an
 // ============================================================================
@@ -86,13 +101,34 @@ static const int NET_HANDSHAKE_S = 15;
 // Danh doi: XCLK thap thi moi hang anh doc ra lau hon, nen cung mot muc phoi
 // sang se mat nhieu thoi gian thuc hon. Voi thiet bi doc chu khi dung yen thi
 // khong dang ke; anh sach quan trong hon vai khung hinh moi giay.
+#if BOARD_XIAO_SENSE
+// XIAO Sense: camera cam thang tren de, cap ngan -> 20 MHz nhu vi du
+// esp32-camera cho OV3660. Thay vet soc / EV-EOF-OVF thi ha ve 16 MHz.
+#define CAM_XCLK_HZ  20000000
+#else
 #define CAM_XCLK_HZ  16000000
+#endif
 
 // ----------------------------------------------------------- Chan I2S / nut
+#if BOARD_XIAO_SENSE
+// XIAO ESP32S3 Sense (so do dau day 2026-12-08, chan o hang nhan D0-D10):
+//   MAX98357A  BCLK=D3 (GPIO4)  LRC=D4 (GPIO5)  DIN=D5 (GPIO6)  VIN=5V
+//   nut MKE-M02  SIG=D0 (GPIO1)
+//   mic = mic PDM onboard cua de Sense (CLK GPIO42, DATA GPIO41) — khong
+//   dau day. 🔴 PDM RX chi co tren I2S0 nen loa va mic thanh HAI cong rieng
+//   (xem audio_i2s.cpp) — khac board cu dung chung BCLK/WS.
+// Khong dung D8-D10 (GPIO7-9) neu cam the SD.
+#define PIN_BCLK    GPIO_NUM_4
+#define PIN_WS      GPIO_NUM_5
+#define PIN_DOUT    GPIO_NUM_6
+#define PIN_PDM_CLK GPIO_NUM_42
+#define PIN_PDM_DIN GPIO_NUM_41
+#else
 #define PIN_BCLK    GPIO_NUM_41
 #define PIN_WS      GPIO_NUM_42
 #define PIN_DOUT    GPIO_NUM_21
 #define PIN_DIN     GPIO_NUM_47
+#endif
 #define BTN         1
 #define BTN_ACTIVE  LOW
 

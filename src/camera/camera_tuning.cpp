@@ -6,6 +6,11 @@
 // =====================================================
 // Cau hinh cam bien cho OCR + mo ta canh
 // =====================================================
+// Ham chinh cam bien cua OV2640 (aec2, dcw, raw_gma, lenc, bpc/wpc...) co the
+// de trong o driver cam bien khac (OV3660 tren XIAO Sense) -> goi qua con tro
+// null la panic. Goi qua macro nay thi thieu ham chi bo qua.
+#define SETIF(fn, v) do { if (sensor->fn) sensor->fn(sensor, v); } while (0)
+
 void cameraApplySettings(sensor_t *sensor) {
   if (sensor == nullptr) {
     Serial.println("Khong tim thay camera sensor");
@@ -39,7 +44,7 @@ void cameraApplySettings(sensor_t *sensor) {
   sensor->set_saturation(sensor, 0);
 
   // Khong dung hieu ung mau dac biet.
-  sensor->set_special_effect(sensor, 0);
+  SETIF(set_special_effect, 0);
 
   // ---------------------------------------------------
   // Do net va khu nhieu
@@ -56,25 +61,25 @@ void cameraApplySettings(sensor_t *sensor) {
   // ---------------------------------------------------
   // Can bang trang
   // ---------------------------------------------------
-  sensor->set_whitebal(sensor, 1);
-  sensor->set_awb_gain(sensor, 1);
-  sensor->set_wb_mode(sensor, 0);  // Auto
+  SETIF(set_whitebal, 1);
+  SETIF(set_awb_gain, 1);
+  SETIF(set_wb_mode, 0);  // Auto
 
   // ---------------------------------------------------
   // Phoi sang tu dong
   // ---------------------------------------------------
-  sensor->set_exposure_ctrl(sensor, 1);
-  sensor->set_aec2(sensor, 1);
+  SETIF(set_exposure_ctrl, 1);
+  SETIF(set_aec2, 1);
 
   // Giu 0. Da thu -1 de rut ngan phoi sang trong phong toi, nhung thiet bi
   // nay chi can doc chu o noi du sang — ma luc du sang thi AEC von da dung
   // thoi gian phoi rat ngan, ha them chi lam anh toi va giam tuong phan chu.
-  sensor->set_ae_level(sensor, 0);
+  SETIF(set_ae_level, 0);
 
   // ---------------------------------------------------
   // Gain tu dong
   // ---------------------------------------------------
-  sensor->set_gain_ctrl(sensor, 1);
+  SETIF(set_gain_ctrl, 1);
 
   // Cho AEC dung gain thay vi keo dai thoi gian phoi sang.
   // Doi nhieu hat lay anh net: OCR chiu nhieu tot hon chiu nhoe
@@ -84,29 +89,39 @@ void cameraApplySettings(sensor_t *sensor) {
   // phoi sang (cac khung chup lien tiep giong het nhau, doi phoi sang khong
   // cai thien). 16X chi doi lay them nhieu hat ma khong duoc gi — ma nhieu
   // hat lam hong mau, thu VLM can de mo ta canh. Tra ve 8X.
-  sensor->set_gainceiling(sensor, GAINCEILING_8X);
+  if (sensor->set_gainceiling) sensor->set_gainceiling(sensor, GAINCEILING_8X);
 
   // ---------------------------------------------------
   // Sua loi diem anh va thau kinh
   // ---------------------------------------------------
-  sensor->set_bpc(sensor, 1);
-  sensor->set_wpc(sensor, 1);
-  sensor->set_raw_gma(sensor, 1);
+  SETIF(set_bpc, 1);
+  SETIF(set_wpc, 1);
+  SETIF(set_raw_gma, 1);
 
   // Bu giam sang ria anh. Voi ong kinh 120° day KHONG con la tuy chon:
   // goc cang rong thi ria anh cang toi so voi tam (hieu ung vignette tang
   // rat nhanh theo goc). Tat cai nay thi chu nam sat mep khung se chim han,
   // va do chinh la vung ong kinh goc rong thu them duoc so voi ong thuong.
-  sensor->set_lenc(sensor, 1);
+  SETIF(set_lenc, 1);
 
-  sensor->set_dcw(sensor, 1);
+  SETIF(set_dcw, 1);
 
   // Khong bat thanh mau test.
-  sensor->set_colorbar(sensor, 0);
+  SETIF(set_colorbar, 0);
 
   // ---------------------------------------------------
   // Huong hinh
   // ---------------------------------------------------
+  // OV3660 (XIAO Sense): theo vi du CameraWebServer cua esp32-camera — anh
+  // ra lat doc, toi va qua dam mau so voi OV2640. Re theo PID cam bien that,
+  // khong theo board, vi cung mot de co the gan OV2640 hoac OV3660.
+  if (sensor->id.PID == OV3660_PID) {
+    sensor->set_vflip(sensor, 1);
+    sensor->set_hmirror(sensor, 0);
+    sensor->set_brightness(sensor, 1);
+    sensor->set_saturation(sensor, -2);
+    return;
+  }
 #if defined(CAMERA_MODEL_ESP32S3_EYE)
   // Board ESP32-S3-EYE thuong can lat doc.
   sensor->set_vflip(sensor, 1);

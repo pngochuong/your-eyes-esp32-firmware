@@ -174,7 +174,7 @@ static bool resolveFamily(int family, IPAddress &out, unsigned long &ms) {
 // 🔴 Dat resolver cong cong len o 0, DAY resolver cua DHCP xuong o 2 — khong
 // phai chi nhet vao cho trong nhu truoc.
 //
-// Ban truoc chi lap o trong, va do that tren hotspot iPhone "hotspot-dien-thoai"
+// Ban truoc chi lap o trong, va do that tren hotspot iPhone "Huong"
 // (2026-08-19) danh sach ra dung nhu mong doi:
 //     [0]=172.20.10.1  [1]=8.8.8.8  [2]=1.1.1.1
 // nhung hoi ban ghi A van chet o 18000 roi 15000 ms. lwip hoi o 0 truoc va
@@ -333,7 +333,7 @@ bool wifiConnect(unsigned long timeoutMs) {
   //
   // Da tra gia cho ca hai chieu:
   //   hotspot dien thoai — IPv4 khong ra duoc internet, BUOC phai co IPv6
-  //   router nha   — router quang ba IPv6 nhung nha mang khong dinh
+  //   router Ngoc Phat   — router quang ba IPv6 nhung nha mang khong dinh
   //                        tuyen; bat IPv6 len la moi ket noi chet o 15 s
   //                        du IPv4 van tot
   // Nen khong the chon cung mot ben. Duoi kia thu IPv4 truoc, hong moi bat
