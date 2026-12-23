@@ -1,6 +1,6 @@
 # Glasses ↔ server contract
 
-Condensed English edition of the contract maintained in the server repository ([visioncare-host-demo](https://github.com/hohoangluan/visioncare-host-demo)), limited to what firmware needs. Source comments cite it by section number. Where a dated revision differs from a numbered section, the newer revision wins.
+Condensed English edition of the contract maintained in the server repository ([seevia-voice-server](https://github.com/hohoangluan/seevia-voice-server), `docs/reference/GLASSES_PROTOCOL.md`), limited to what firmware needs. Source comments cite it by section number. Where a dated revision differs from a numbered section, the newer revision wins.
 
 The main path is **one WebSocket per device: `wss://<host>/v2/session`** (TLS, port 443).
 

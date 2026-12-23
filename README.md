@@ -12,7 +12,7 @@ C++/FreeRTOS firmware for **ESP32-S3** glasses that help visually impaired peopl
 | **Instant feedback** | 31 short audio clips live in flash and play without a network round trip |
 | **Self-recovery** | Reconnects after Wi-Fi loss or a dropped session, backing off from 0.5 to 8 s |
 
-Speech recognition, OCR, scene description and speech synthesis run on the server: [visioncare-host-demo](https://github.com/hohoangluan/visioncare-host-demo).
+Speech recognition, OCR, scene description and speech synthesis run on the server: [seevia-voice-server](https://github.com/hohoangluan/seevia-voice-server). This firmware is one of three parts of [SeeVia](https://github.com/hohoangluan/seevia), together with that server and the [phone app platform](https://github.com/hohoangluan/seevia-app-platform).
 
 ## Architecture
 
